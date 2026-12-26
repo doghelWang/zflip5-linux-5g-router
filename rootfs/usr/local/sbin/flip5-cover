@@ -317,7 +317,13 @@ def kb_keys():
     return L
 def kb_hit(x,y):
     d=lambda b:max(b[0]-x,x-b[0]-b[2],0)+max(b[1]-y,y-b[1]-b[3],0); b=min(kb_keys(),key=d); return b if d(b)<14 else None
-KT=dict(up=-1e9,dn=-1e9,k=None,p=(0,0))
+KT=dict(up=-1e9,dn=-1e9,k=None,p=(0,0),q=(0,0),skip=False)
+def touch_down(x,y,t):
+    """every touch comes through here. False = the same tap once more: a finger that trembles leaves the glass for 6 to 9 ms (measured).
+    Letters may follow each other quickly (real double taps from 84 ms on); a button needs a pause of 0.1 s"""
+    near=(x-KT['q'][0])**2+(y-KT['q'][1])**2<90**2; KT['q']=(x,y); KT['skip']=near and t-KT['up']<(.04 if WF['kb'] else .1)
+    if KT['skip']: log('touch: trembled, finger away %d ms'%((t-KT['up'])*1000))
+    return not KT['skip']
 def kb_bounce(x,y,t):
     """True when this touch is the same tap once more: the glass lost the finger for a moment. t = time of the touch itself"""
     k=(kb_hit(x,y) or (None,None))[:2]; gap=t-KT['up']; dn=t-KT['dn']; near=(x-KT['p'][0])**2+(y-KT['p'][1])**2<70**2
@@ -707,7 +713,8 @@ def run():
             elif t==0 and globals().get('edge') is not None:
                 e=globals().pop('edge'); X,Y=(W*x/4095,H*y/4095+UP) if FLIP else (W*(1-x/4095),H*(1-y/4095))
                 if not e: WF['hit']=None; KT['up']=se+us/1e6
-                if e:
+                if e and not touch_down(X,Y,se+us/1e6): st=None; e=False
+                elif e:
                     st=(X,Y,lit and time.monotonic()-woke>.7)
                     if st[2] and WF['kb'] and (kb_bounce(*big((X,Y)),se+us/1e6) or kb_press(*big((X,Y)))): st=None
                 elif st:
