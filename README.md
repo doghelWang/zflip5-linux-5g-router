@@ -13,7 +13,7 @@ Turns a Samsung Galaxy Z Flip 5 (Snapdragon 8 Gen 2, board `b5q`) from Android i
 | | |
 |---|---|
 | **5G / 4G data** | Modem under mainline Linux 7.3, reconnects by itself; ready about 14 s after a start |
-| **Hotspot** | Wi-Fi 4 on 2.4 GHz, guests are kept apart from your home network, sleeps when nobody uses it |
+| **Hotspot** | Wi-Fi 6 on 2.4 GHz (older devices can join too), guests are kept apart from your home network, sleeps when nobody uses it |
 | **Home Wi-Fi at the same time** | 2.4 and 5 GHz (1200 Mbit/s link, about 500 Mbit/s copied), joins in 1–2 s |
 | **Outer screen** | Speeds, devices, battery, heat, hotspot switch, Wi-Fi list with keyboard, QR code for guests, turns with the phone |
 | **Always on** | Battery kept at 72–75 %, heat limits, freeze guard, rescue system, restarts by itself |
@@ -40,7 +40,7 @@ Not working: inner screen (not tried here), main and front camera, fingerprint r
 
 ```
 flip5-router status            hotspot name, password, devices
-flip5-router name NAME         change the name      (password PW, idle MIN, proxy on|off)
+flip5-router name NAME         change the name      (password PW, idle MIN, proxy on|off, wifi6 on|off)
 wifi-list                      networks nearby
 wifi-add NAME                  join one (asks for the password)
 flip5-5g status                mobile network and signal
