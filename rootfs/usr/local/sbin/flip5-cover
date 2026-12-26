@@ -124,14 +124,23 @@ def box_edge(c,x,y,w,h,r,col,edge=(.20,.22,.27),lw=1.5):
     box(c,x,y,w,h,r,col)
     c.new_path(); c.arc(x+w-r,y+r,r,-1.5708,0); c.arc(x+w-r,y+h-r,r,0,1.5708); c.arc(x+r,y+h-r,r,1.5708,3.1416); c.arc(x+r,y+r,r,3.1416,4.7124); c.close_path()
     c.set_source_rgb(*edge); c.set_line_width(lw); c.stroke()
-BG=(.085,.095,.118)
+BG=(.085,.095,.118); TAP=(.150,.172,.222); EDGE=(.36,.43,.56)
+def btn(c,x,y,w,h,r,col=TAP,edge=EDGE,lw=2):
+    """everything that can be tapped: raised, light, with an edge. What only informs has no box"""
+    box(c,x,y+6,w,h,r,tuple(q*.42 for q in edge)); box_edge(c,x,y,w,h,r,col,edge,lw)
 def tile(c,x,icon,val,unit,col):
-    y=494; box_edge(c,x,y,220,196,32,BG); icon(c,x+110,y+46)
+    y=494; icon(c,x+110,y+46)
     c.select_font_face('Lato',0,1); c.set_font_size(92); a=c.text_extents(val).x_advance; c.set_font_size(38); b=c.text_extents(unit).x_advance; m=x+110-(a+b+4)/2
     text(c,val,m,y+160,92,col,True); text(c,unit,m+a+4,y+160,38,GREY,True)
 def netbox(c,x,name,v):
-    y=366; box_edge(c,x,y,342,116,30,BG); text(c,name,x+26,y+73,38,GREY,True); a,u=v[0] if v else ('–',''); a='%.0f'%float(a) if len(a)>3 else a
-    tri(c,x+138,y+59,1,GREEN); text(c,a,x+254,y+76,52,WHITE,True,'r'); text(c,u,x+260,y+76,28,GREY)
+    y=366; btn(c,x,y,342,110,30); text(c,name,x+24,y+70,38,WHITE,True); i_qr(c,x+92,y+38); a,u=v[0] if v else ('–',''); a='%.0f'%float(a) if len(a)>3 else a
+    text(c,a,x+256,y+73,50,WHITE,True,'r'); text(c,u,x+262,y+73,28,(.66,.70,.76))
+def i_qr(c,x,y):
+    """small QR sign: a tap shows the code for guests"""
+    k=(.62,.79,1); pen(c,k,3)
+    for a,b in((0,0),(20,0),(0,20)): c.rectangle(x+a+1.5,y+b+1.5,11,11); c.stroke(); c.rectangle(x+a+5.5,y+b+5.5,3,3); c.fill()
+    for a,b in((20,20),(28,20),(24,25),(20,29),(29,29)): c.rectangle(x+a,y+b,5,5)
+    c.fill()
 def tri(c,x,y,d,col,z=1): c.new_path(); c.move_to(x-12*z,y-8*d*z); c.line_to(x+12*z,y-8*d*z); c.line_to(x,y+10*d*z); c.close_path(); c.set_source_rgb(*col); c.fill()
 def pen(c,col,lw=4): c.set_source_rgb(*col); c.set_line_width(lw); c.set_line_cap(1); c.set_line_join(1); c.new_path()
 def i_bat(frac,plug,col):
@@ -192,7 +201,7 @@ def fit(c,t,z,w):
     return t+'…'
 def info(c,s):
     """devices, exit country, hotspot data of today; a tap shows everything"""
-    y=242; n=len(s.get('cl') or []); e=s.get('exit'); u=s.get('use'); live=s['proxy']=='on'; box_edge(c,24,y,700,112,30,BG)
+    y=242; n=len(s.get('cl') or []); e=s.get('exit'); u=s.get('use'); live=s['proxy']=='on'; btn(c,24,y,700,106,30)
     i_dev(c,72,y+54,GREEN if n else GREY); text(c,str(n) if live else '–',106,y+74,52,WHITE if n else GREY,True)
     cc=e and (e[1] or '…') or '–'; i_globe(c,238,y+56,GREY); text(c,cc,274,y+74,52,GREY if len(cc)<2 else AMBER if cc=='CN' else WHITE,True)
     tri(c,428,y+46,-1,(.40,.66,1)); tri(c,444,y+66,1,GREEN); a,b=size(u['today']) if u else ('–',''); k=text(c,a,474,y+74,52,WHITE,True); text(c,b,482+k,y+74,30,GREY)
@@ -362,8 +371,8 @@ def fan(c,x,y,n,col,z=1):
     c.new_path(); c.arc(x,y-1,4.5*z,0,6.2832); c.set_source_rgb(*col); c.fill()
 def switch(c,x,y,sw,sh,on,col=GREEN): box(c,x,y,sw,sh,sh/2,col if on else (.27,.29,.33)); c.new_path(); c.arc(x+(sw-sh/2 if on else sh/2),y+sh/2,sh/2-6,0,6.2832); c.set_source_rgb(1,1,1); c.fill()
 def wifibox(c,s):
-    x,y=382,366; on,ok=s['wifi']; v=s['net'].get('Wi-Fi') if ok else None; box_edge(c,x,y,342,116,30,BG); fan(c,x+46,y+76,3 if on else 0,GREEN if ok else AMBER if on else GREY,1.05)
-    if on: a,u=v[0] if v else ('–',''); a='%.0f'%float(a) if len(a)>3 else a; text(c,a,x+166,y+74,44,WHITE,True,'r'); text(c,u,x+171,y+74,24,GREY)
+    x,y=382,366; on,ok=s['wifi']; v=s['net'].get('Wi-Fi') if ok else None; btn(c,x,y,342,110,30); fan(c,x+46,y+76,3 if on else 0,GREEN if ok else AMBER if on else GREY,1.05)
+    if on: a,u=v[0] if v else ('–',''); a='%.0f'%float(a) if len(a)>3 else a; text(c,a,x+166,y+74,44,WHITE,True,'r'); text(c,u,x+171,y+74,24,(.66,.70,.76))
     else: text(c,'Off',x+96,y+72,38,GREY,True)
     switch(c,x+240,y+31,88,54,on)
 def wifi(c,s,dx=0,dy=0):
@@ -373,13 +382,13 @@ def wifi(c,s,dx=0,dy=0):
     t,col=('Joining…',AMBER) if WF['join'] else (WF['note'],GREEN if WF['good'] else AMBER) if WF['note'] else ('Searching…',GREY) if on and WF['busy'] and L else ('',GREY); text(c,t,560,130,32,col,True,'r')
     if not L: text(c,'Searching…' if on else 'Off',374,360,46,GREY,True,'c')
     for k,(n,q,sec) in enumerate(L[p*ROWS:(p+1)*ROWS]):
-        y=156+k*66; me=n==WF['ssid']; j=n==WF['join']; box_edge(c,24,y,700,58,18,(.07,.20,.13) if me else (.24,.17,.06) if j else BG,(.18,.52,.32) if me else (.60,.44,.20) if j else (.20,.22,.27),1.5)
+        y=156+k*66; me=n==WF['ssid']; j=n==WF['join']; None if me else box_edge(c,24,y,700,58,18,(.24,.17,.06) if j else TAP,(.60,.44,.20) if j else EDGE,2)
         fan(c,64,y+43,3 if q>-62 else 2 if q>-74 else 1,GREEN if me else GREY if n in WF['five'] else WHITE,.8); g=n in WF['five'] and not me; name(c,fit(c,n,32,480),106,y+41,32,(.42,.44,.50) if g else WHITE)
         if me: pen(c,GREEN,6); c.move_to(664,y+30); c.line_to(676,y+42); c.line_to(698,y+16); c.stroke()
         elif g: text(c,'5 GHz',700,y+39,26,(.42,.44,.50),al='r')
         elif sec: z=(.40,.66,1) if n in WF['saved'] else GREY; pen(c,z,4); c.arc(682,y+24,8,3.1416,0); c.stroke(); box(c,669,y+25,26,20,5,z)      # blue lock: password is saved
-    b=(24,566,340 if on else 700,124); box_edge(c,*b,40,(.12,.135,.16),(.28,.31,.38),2); text(c,'Close',b[0]+b[2]/2,b[1]+76,40,WHITE,True,'c')
-    if on: box_edge(c,*RB,40,(.10,.20,.40),(.26,.44,.78),2); text(c,'Search' if p==m-1 else 'More',RB[0]+170,RB[1]+76,40,WHITE,True,'c')
+    b=(24,566,340 if on else 700,124); btn(c,*b,40); text(c,'Close',b[0]+b[2]/2,b[1]+76,40,WHITE,True,'c')
+    if on: btn(c,*RB,40,(.11,.23,.46),(.34,.55,.94)); text(c,'Search' if p==m-1 else 'More',RB[0]+170,RB[1]+76,40,WHITE,True,'c')
 def keyboard(c):
     n=WF['kb']; t=WF['text']; f='DejaVu Sans Mono'; name(c,fit(c,n,34,560),40,94,34,(.62,.79,1)); box_edge(c,24,110,700,74,20,BG,(.26,.44,.78),2)
     q=t if WF['show'] else '•'*len(t); c.select_font_face(f,0,0); z=36; c.set_font_size(z)
@@ -420,7 +429,7 @@ def qrwin(c,s,dx=0,dy=0):
                 if k=='#': c.rectangle(x+i*q,y+j*q,q,q)
         c.fill(); c.set_antialias(cairo.ANTIALIAS_DEFAULT); t=y+w1+3*q; name(c,QR['name'],374-(fit(c,QR['name'],32,640) and c.text_extents(QR['name']).x_advance)/2,t+38,32,WHITE)
         c.select_font_face('DejaVu Sans Mono',0,0); c.set_font_size(27); c.set_source_rgb(.62,.66,.72); c.move_to(374-c.text_extents(QR['pw']).x_advance/2,t+74); c.show_text(QR['pw']); c.new_path()
-    b=(24,586,700,104); box_edge(c,*b,40,(.12,.135,.16),(.28,.31,.38),2); text(c,'Close',374,b[1]+66,40,WHITE,True,'c')
+    b=(24,586,700,104); btn(c,*b,40); text(c,'Close',374,b[1]+66,40,WHITE,True,'c')
 DW=dict(view=False,p=0)
 def pages(n): return max(1,(len(n)+ROWS-1)//ROWS)
 def devs(c,n,p,dx=0,dy=0):
@@ -428,9 +437,9 @@ def devs(c,n,p,dx=0,dy=0):
     c.set_source_rgb(0,0,0); c.paint(); c.translate(dx,dy); small(c); m=pages(n); p%=m
     text(c,'Details',40,132,40,WHITE,True); text(c,'' if m==1 else '%d / %d'%(p+1,m),708,132,32,GREY,True,'r')
     for k,(t,a) in enumerate(n[p*ROWS:(p+1)*ROWS]):
-        y=156+k*66; box_edge(c,24,y,700,58,18,(.085,.095,.118),(.20,.22,.27),1.5); name(c,fit(c,t,32,390),46,y+41,32,WHITE); text(c,a,704,y+40,30,(.62,.79,1),al='r')
-    b=(24,566,340 if m>1 else 700,124); box_edge(c,*b,40,(.12,.135,.16),(.28,.31,.38),2); text(c,'Close',b[0]+b[2]/2,b[1]+76,40,WHITE,True,'c')
-    if m>1: box_edge(c,*RB,40,(.10,.20,.40),(.26,.44,.78),2); text(c,'More',RB[0]+170,RB[1]+76,40,WHITE,True,'c')
+        y=156+k*66; c.new_path(); c.move_to(40,y+62); c.line_to(708,y+62); c.set_source_rgb(.17,.19,.23); c.set_line_width(1.5); c.stroke(); name(c,fit(c,t,32,390),46,y+41,32,WHITE); text(c,a,704,y+40,30,(.62,.79,1),al='r')
+    b=(24,566,340 if m>1 else 700,124); btn(c,*b,40); text(c,'Close',b[0]+b[2]/2,b[1]+76,40,WHITE,True,'c')
+    if m>1: btn(c,*RB,40,(.11,.23,.46),(.34,.55,.94)); text(c,'More',RB[0]+170,RB[1]+76,40,WHITE,True,'c')
 def page(c,s,busy=None,dx=0,dy=0):
     c.set_source_rgb(0,0,0); c.paint(); c.translate(dx,dy); small(c)
     topline(c,s)
@@ -438,11 +447,11 @@ def page(c,s,busy=None,dx=0,dy=0):
     u=s['cpu'] or 0; tile(c,264,i_cpu,str(u),'%',RED if u>90 else AMBER if u>70 else WHITE); t=s['temp']; tile(c,504,i_temp,str(t),'°',RED if t>=65 else AMBER if t>=55 else WHITE)
     netbox(c,24,'5G',s['net'].get('5G')); wifibox(c,s); info(c,s)
     on=s['proxy']=='on'; k=(busy=='Starting…') if busy else s['proxy'] in('on','waiting','asleep'); zz=s['proxy']=='asleep'; go=(on or zz) and not busy; x,y,w,h=BTN
-    box_edge(c,x,y,w,h,44,(.07,.26,.15) if go else BG,(.18,.52,.32) if go else (.22,.24,.30),2); text(c,'Proxy',x+28,y+90,48,WHITE,True)
+    btn(c,x,y,w,h-4,44,(.08,.30,.17) if go else TAP,(.24,.66,.41) if go else EDGE); text(c,'Proxy',x+28,y+90,48,WHITE,True)
     sw,sh=132,72; sx,sy=x+w-sw-22,y+37; box(c,sx,sy,sw,sh,36,GREEN if go else AMBER if busy or k else (.27,.29,.33)); c.new_path(); c.arc(sx+(sw-36 if k else 36),sy+36,29,0,6.2832); c.set_source_rgb(1,1,1); c.fill()
     if zz and not busy: m=sx+sw-36; c.new_path(); c.arc(m-1,sy+36,17,.55,5.0); c.arc_negative(m+8,sy+30,14.5,4.75,1.15); c.close_path(); c.set_source_rgb(.10,.36,.22); c.fill()      # moon: the hotspot sleeps, a tap wakes it
-    x,y,w,h=MIC; av=os.path.exists(VOICE); box_edge(c,x,y,w,h,44,(.10,.20,.40) if av else BG,(.26,.44,.78) if av else (.22,.24,.30),2); star(c,x+w/2-9,y+78,50,(.62,.79,1)); star(c,x+w/2+44,y+40,20,(.62,.79,1))
-    x,y,w,h=CAM; box_edge(c,x,y,w,h,44,(.27,.19,.08),(.60,.44,.20),2); m=x+w/2; q=(1,.80,.50); box(c,m-24,y+30,48,24,8,q); box(c,m-48,y+42,96,70,15,q)
+    x,y,w,h=MIC; av=os.path.exists(VOICE); k=(.62,.79,1) if av else (.27,.29,.33); av and btn(c,x,y,w,h-4,44,(.11,.23,.46),(.34,.55,.94)); star(c,x+w/2-9,y+78,50,k); star(c,x+w/2+44,y+40,20,k)
+    x,y,w,h=CAM; btn(c,x,y,w,h-4,44,(.30,.21,.09),(.74,.55,.26)); m=x+w/2; q=(1,.80,.50); box(c,m-24,y+30,48,24,8,q); box(c,m-48,y+42,96,70,15,q)
     for a,b in((24,(.27,.19,.08)),(14,q)): c.new_path(); c.arc(m,y+77,a,0,6.2832); c.set_source_rgb(*b); c.fill()
 def star(c,x,y,q,col):
     c.new_path(); c.move_to(x,y-q)
@@ -473,9 +482,9 @@ def talk(c,v,dx=0,dy=0):
     else:
         if v['ask']: words(c,v['ask'],36,158,676,84,(.62,.79,1),0,(34,30))
         words(c,v['text'] or ('' if s=='thinking' else 'I heard nothing. Tap Speak to try again.'),36,252,676,300,WHITE if v['text'] else dim,1 if s=='thinking' else v['pos'],(44,38,34,30))
-    box_edge(c,*LB,40,(.12,.135,.16),(.28,.31,.38),2); text(c,'Close',LB[0]+170,LB[1]+76,40,WHITE,True,'c')
-    if newable(v): box_edge(c,*NEW,33,(.12,.135,.16),(.28,.31,.38),2); text(c,'New',NEW[0]+72,NEW[1]+44,30,WHITE,True,'c')
-    if s in VB: box_edge(c,*RB,40,(.10,.20,.40),(.26,.44,.78),2); text(c,VB[s][0],RB[0]+170,RB[1]+76,40,WHITE,True,'c')
+    btn(c,*LB,40); text(c,'Close',LB[0]+170,LB[1]+76,40,WHITE,True,'c')
+    if newable(v): btn(c,*NEW,33); text(c,'New',NEW[0]+72,NEW[1]+44,30,WHITE,True,'c')
+    if s in VB: btn(c,*RB,40,(.11,.23,.46),(.34,.55,.94)); text(c,VB[s][0],RB[0]+170,RB[1]+76,40,WHITE,True,'c')
 def glass(c,b,label):
     x,y,w,h=b; c.new_path(); q=38
     c.arc(x+w-q,y+q,q,-1.5708,0); c.arc(x+w-q,y+h-q,q,0,1.5708); c.arc(x+q,y+h-q,q,1.5708,3.1416); c.arc(x+q,y+q,q,3.1416,4.7124); c.close_path(); c.set_source_rgba(.05,.06,.07,.72); c.fill_preserve(); c.set_source_rgba(1,1,1,.38); c.set_line_width(2); c.stroke(); text(c,label,x+w/2,y+h/2+12,36,WHITE,True,'c')
@@ -547,7 +556,7 @@ def vstop():
         try: p.stdin.write(b'quit\n'); p.stdin.close()
         except OSError: pass
         p.stdout.close(); OLD.append((p,time.monotonic()+3))
-VOICE='/usr/local/sbin/flip5-voice'      # a voice assistant is not part of this project; without it the button is grey and does nothing
+VOICE='/usr/local/sbin/flip5-voice'      # a voice assistant is not part of this project; without it there is only a grey sign
 def vstart():
     """one run per window: the microphone starts at once, the models and agy load meanwhile"""
     vstop(); reap(True); V.update(view=True,s='load',text='',level=0,buf=b'',t=time.monotonic(),ask='',note='',pos=0)
