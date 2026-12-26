@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+"""flip5-powerlog run | report : logs the real power on battery, one line a minute, until the cable is back (or 12 h). File: /root/flip5/power-log.csv"""
+import os,sys,time,subprocess,glob
+F='/root/flip5/power-log.csv'; B='/sys/class/power_supply/max170xx_battery/'; WH=3.66*3.75      # Wh when full, checked against the gauge
+def rd(p,d='0'):
+    try: return open(p).read().strip()
+    except OSError: return d
+def by(i): return int(rd('/sys/class/net/%s/statistics/tx_bytes'%i))+int(rd('/sys/class/net/%s/statistics/rx_bytes'%i))
+def run():
+    new=not os.path.exists(F); f=open(F,'a',buffering=1)
+    if new: f.write('time,percent,watt,volt,clients,hotspot_kB,home_wifi,cpu_percent\n')
+    f.write('# start %s\n'%time.strftime('%F %T')); t0=time.monotonic(); off=0
+    c0=[int(x) for x in rd('/proc/stat').split('\n')[0].split()[1:9]]; b0=by('ap0')
+    while time.monotonic()-t0<43200:
+        w=[]; v=0
+        for _ in range(20): time.sleep(3); v=int(rd(B+'voltage_now'))/1e6; w.append(-int(rd(B+'current_now'))*2.578/1e6*v)
+        c=[int(x) for x in rd('/proc/stat').split('\n')[0].split()[1:9]]; b=by('ap0'); d=sum(c)-sum(c0); u=100*(1-((c[3]+c[4])-(c0[3]+c0[4]))/max(1,d))
+        n=subprocess.run(['iw','dev','ap0','station','dump'],capture_output=True,text=True).stdout.count('Station ')
+        f.write('%s,%s,%.2f,%.2f,%d,%d,%d,%.1f\n'%(time.strftime('%T'),rd(B+'capacity'),sum(w)/len(w),v,n,max(0,b-b0)/1000,rd('/sys/class/net/wlan0/operstate')=='up',u)); c0,b0=c,b
+        if rd('/sys/class/power_supply/max77705-charger/online')=='1':
+            off+=1
+            if off>1: f.write('# cable back %s\n'%time.strftime('%F %T')); return
+        else: off=0
+def report():
+    r=[l.strip().split(',') for l in open(F).read().split('# start')[-1].split('\n')[1:] if l and l[0]!='#']; w=[float(x[2]) for x in r if float(x[2])>0]
+    if not w: return print('nothing yet')
+    a=sum(w)/len(w); s=sorted(w); print('%d min on battery, %s %% -> %s %%'%(len(w),r[0][1],r[-1][1])); print('average %.2f W (half of the time below %.2f, highest minute %.2f), hotspot traffic %.0f MB, devices %s-%s'%(a,s[len(s)//2],s[-1],sum(int(x[5]) for x in r)/1000,min(x[4] for x in r),max(x[4] for x in r)))
+    p=int(r[-1][1]); print('at this use: %.1f h from 75 %%, %.1f h left from %d %%'%(WH*.71/a,WH*(p-4)/100/a,p))
+run() if sys.argv[1:]==['run'] else report()

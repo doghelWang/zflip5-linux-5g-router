@@ -1,0 +1,10 @@
+[Unit]
+Description=Flip 5 low power (memory and voltage follow the load)
+After=flip5-5g.service flip5-hw.service flip5-modem.service multi-user.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=180
+ExecStart=/usr/local/sbin/flip5-lowpower start
+[Install]
+WantedBy=graphical.target

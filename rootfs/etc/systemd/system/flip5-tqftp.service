@@ -1,0 +1,6 @@
+[Unit]
+Description=File server for the Flip 5 modem
+[Service]
+ExecStart=/usr/local/bin/tqftpserv
+Restart=always
+RestartSec=1

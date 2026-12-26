@@ -1,0 +1,5 @@
+[Unit]
+Description=Count the graphics start as good
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/flip5-gpu stable

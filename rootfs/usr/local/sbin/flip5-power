@@ -1,0 +1,87 @@
+#!/usr/bin/python3
+"""Battery saver for the Flip 5: saves power on battery, normal on USB. Hotspot is never touched.
+usage: flip5-power run | status | auto | on | off      (on/off force it, auto follows the cable)"""
+import os, re, subprocess, sys, time
+MODE, FLAG = '/var/lib/flip5/power-mode', '/run/flip5-saver'
+B, C = '/sys/class/power_supply/max170xx_battery/', '/sys/class/power_supply/max77705-charger/online'
+def rd(p, d=''):
+    try: return open(p).read().strip()
+    except OSError: return d
+def sh(*a, t=15):
+    try: return subprocess.run(a, capture_output=True, text=True, timeout=t).stdout
+    except Exception as e: print(a[0], e, flush=True); return ''
+def want():
+    m = rd(MODE, 'auto')
+    return m == 'on' or (m != 'off' and rd(C, '1') == '0')
+def apply(save):
+    v = 'on' if save else 'off'
+    if ('Power save: ' + v) not in sh('iw', 'dev', 'wlan0', 'get', 'power_save'): sh('iw', 'dev', 'wlan0', 'set', 'power_save', v)
+    if save: open(FLAG, 'w').close()              # flip5-5g then checks the link every 60 s instead of 20 s
+    elif os.path.exists(FLAG): os.remove(FLAG)
+# A Wi-Fi scan can leave the shared Wi-Fi/Bluetooth chip in a bad state: one antenna about 45 dB weaker than
+# the other and almost 1 W wasted. Restarting Bluetooth clears it (measured 24 Dec 2026).
+# Away from a known Wi-Fi the setup hotspot searches for networks again and again: 2.0 W instead of 1.2 W (measured 26 Dec 2026).
+# There the antennas are judged from the strongest device on a hotspot; without any device the chip is reset once after each search.
+def antennas():
+    best = None
+    for dev in ('wlan0', 'ap0'):
+        for t, x, y in re.findall(r'signal:\s+(-?\d+) \[(-?\d+), (-?\d+)\]', sh('iw', 'dev', dev, 'station', 'dump')):
+            if best is None or int(t) > best[0]: best = (int(t), int(x), int(y))
+        if best: break
+    return best and best[1:]
+def place():
+    """'wifi' while connected, 'search' while looking for a Wi-Fi (a reset has no effect then), else the number of the running setup hotspot"""
+    if 'Connected to' in sh('iw', 'dev', 'wlan0', 'link'): return 'wifi'
+    if 'type AP' not in sh('iw', 'dev', 'wlan0', 'info'): return 'search'
+    x = sh('ps', '-eo', 'pid,etimes,args').splitlines()
+    x = [l.split() for l in x if 'hostapd /run/flip5/hostapd.conf' in l and 'ps -eo' not in l]
+    if not x or int(x[0][1]) < 20: return 'search'
+    try: return x[0][0] + '/%d' % os.path.getmtime('/run/flip5/searched')      # a search with the hotspots open counts too
+    except OSError: return x[0][0]
+def bad(a): return a is not None and abs(a[0] - a[1]) > 20
+tries = 0; hold = 0; done = None
+def reset():
+    """switches Bluetooth off and on, which clears the chip; False if that is not possible now"""
+    if 'Device' in sh('bluetoothctl', 'devices', 'Connected'): return False      # never cut a Bluetooth connection
+    show = sh('bluetoothctl', 'show')
+    if 'Controller' not in show: return False
+    was = 'Powered: yes' in show
+    if was: sh('bluetoothctl', 'power', 'off'); time.sleep(1)
+    sh('bluetoothctl', 'power', 'on'); time.sleep(4)
+    if not was: sh('bluetoothctl', 'power', 'off')
+    return True
+def radio():
+    global tries, hold, done
+    p = place()
+    if p == 'search': return
+    a = antennas(); new = p != 'wifi' and p != done
+    if new: tries = 0; hold = 0          # a new search was made: the chip can be bad again
+    if a is None:
+        if new and reset(): done = p; print('radio chip reset after a Wi-Fi search', flush=True)
+        return
+    if not bad(a):
+        if p != 'wifi': done = p
+        return
+    if time.monotonic() < hold or not reset(): return
+    done = p; time.sleep(6)              # the reading is from the last data of the device, give it time for new data
+    a = antennas(); ok = not bad(a); tries = 0 if ok else tries + 1
+    print('radio chip reset:', 'ok' if ok else 'no effect', a, flush=True)
+    if tries >= 3: hold = time.monotonic() + 900; tries = 0; print('radio reset does not help, next try in 15 minutes', flush=True)
+def status():
+    i, v = int(rd(B + 'current_now', '0')), int(rd(B + 'voltage_now', '0'))
+    print('mode    :', rd(MODE, 'auto')); print('saving  :', 'yes' if os.path.exists(FLAG) else 'no')
+    print('power   :', 'USB' if rd(C) == '1' else 'battery, %.1f W now' % (-i / 1e6 * 2.578 * v / 1e6)); print('battery :', rd(B + 'capacity') + ' %')
+    a = antennas(); print('antennas:', 'no device to judge from' if not a else '%d / %d dBm, %s' % (a + ('wasting power' if bad(a) else 'healthy',)))
+def run():
+    last = None; slow = 0
+    while 1:
+        w = want()
+        if w != last: print('saving power' if w else 'normal power', flush=True)
+        if w != last or slow <= 0: apply(w); slow = 4     # re-check about every 2 minutes; Wi-Fi reconnects reset it
+        radio(); last = w; slow -= 1; time.sleep(30)
+c = (sys.argv + ['status'])[1]
+if c == 'run': run()
+elif c in ('auto', 'on', 'off'):
+    os.makedirs(os.path.dirname(MODE), exist_ok=True); open(MODE, 'w').write(c); apply(want()); status()
+elif c == 'status': status()
+else: sys.exit(__doc__)

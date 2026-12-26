@@ -1,0 +1,765 @@
+#!/usr/bin/python3
+"""flip5-cover : status page on the Flip 5 outer screen (battery, CPU, temperature, network speed, proxy switch, assistant, camera).
+  flip5-cover status        is it running, start counter
+  flip5-cover on | off      start now and at every boot | stop and stay off
+  flip5-cover reset         allow starting again after the safety cut-out
+  flip5-cover flip          turn the page upside down, or back (touch and camera follow)
+  flip5-cover size 85       page size in percent, 60 to 100 (touch follows; the camera view stays full size)
+  flip5-cover preview FILE  draw the page into a PNG
+The screen goes dark after a minute (setting "off_after" in /etc/flip5/cover.json, seconds); the power button or a tap wakes it."""
+import cairo,fcntl,glob,json,os,select,socket,struct,subprocess,sys,threading,time
+W,H=748,720; N='/var/lib/flip5/cover-starts'; DBG='/sys/bus/mipi-dsi/devices/ae96000.dsi.0/dbg'; OK='/run/flip5-cover.ok'; LOADED='/run/flip5-cover.loaded'
+BAT='/sys/class/power_supply/max170xx_battery/'; BTN=(24,84,320,146); MIC=(360,84,174,146); CAM=(550,84,174,146); CL=(24,586,170,110); CR=(554,586,170,110); SH=(374,634,62)
+# the page's buttons are at the top and the windows' buttons at the bottom, so closing a window never touches Proxy, Speak or Camera
+PIC='/var/lib/flip5/photos'; CJ='/etc/flip5/camera.json'; LB=(24,566,340,124); RB=(384,566,340,124); DEV=(24,242,700,112); NEW=(580,88,144,66); CONV='/var/lib/flip5/assistant.json'; ROWS=6
+WB=(382,366,222,116); WS=(606,366,118,116); WT=(566,80,158,72)      # Wi-Fi: opens the window | switch on the page | switch in the window
+def rd(p,d='0'):
+    try:
+        with open(p) as f: return f.read().strip()
+    except OSError: return d
+def conf():
+    try: return json.load(open('/etc/flip5/cover.json'))
+    except Exception: return {}
+FLIP=bool(conf().get('flip')); UP=54*FLIP      # turned: moved up by 54, so the same area of the glass is used and the empty strip stays in place
+try: K=min(1,max(.6,float(conf().get('size',100))/100))
+except (TypeError,ValueError): K=1
+MX,MY=374,387                                    # middle of the area the page uses
+CY=363                                           # middle of what is drawn (clock at the top included)
+def small(c): c.translate(MX*(1-K),MY-CY*K); c.scale(K,K)
+def big(q): return ((q[0]-MX)/K+MX,(q[1]-MY)/K+CY)      # a touch on the small page -> place on the full-size page
+def log(*a): print(*a,flush=True)
+def buzz(ms=28,strength=70):
+    try: subprocess.Popen(['/usr/local/sbin/flip5-vibrate',str(ms),str(strength)],stderr=subprocess.DEVNULL)
+    except Exception: pass
+ROT=dict(p=None,t=-1e9,b=b'',n=0); TURN=.32         # TURN: seconds the page needs to turn over
+try: HOLD=min(3,max(.1,float(conf().get('rotate_after',.5))))-TURN/2      # the new page appears in the middle of the turn
+except (TypeError,ValueError): HOLD=.34
+def rot_on():
+    """gravity 10 times a second from the sensor processor, only while the page is lit"""
+    if ROT['p'] is None and time.monotonic()-ROT['t']>3:
+        ROT.update(t=time.monotonic(),b=b'',n=0,p=subprocess.Popen(['/usr/local/sbin/flip5-sensors','accel','-f'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)); os.set_blocking(ROT['p'].stdout.fileno(),False)
+def rot_off():
+    p=ROT['p']; ROT['p']=None; ROT['t']=-1e9
+    if p: p.kill(); p.stdout.close(); p.wait()
+def rot_read(use=True):
+    """True when the phone was turned and held so; the page is over after about "rotate_after" seconds (cover.json, 0.5)"""
+    global FLIP,UP
+    try: b=os.read(ROT['p'].stdout.fileno(),65536)
+    except BlockingIOError: return False
+    if not b: rot_off(); ROT['t']=time.monotonic(); return False
+    *L,ROT['b']=(ROT['b']+b).split(b'\n')
+    now=time.monotonic()
+    for l in L[-1:]:
+        try: y=float(l.split(b'[',1)[1].split(b',')[1])
+        except (IndexError,ValueError): continue
+        want=True if y>4 else False if y<-4 else FLIP
+        ROT['n']=0 if want==FLIP else ROT['n'] or now
+    if not ROT['n'] or now-ROT['n']<HOLD or not use: return False
+    FLIP=not FLIP; UP=54*FLIP; ROT['n']=0; log('auto-rotate:','flipped' if FLIP else 'normal'); return True
+def turn_frame(a,b,t):
+    """the page as a card that turns over: a = old picture, b = new one, both as they lie on the glass; t 0..1"""
+    import math
+    f=cairo.ImageSurface(cairo.FORMAT_RGB24,H,W); c=cairo.Context(f); w=math.pi*(t*t*(3-2*t)); k=max(.02,abs(math.cos(w))); u=math.sin(w)
+    c.translate(387,W/2); c.scale(k,1-.10*u); c.translate(-387,-W/2); q=cairo.SurfacePattern(a if w<math.pi/2 else b); q.set_filter(cairo.FILTER_BILINEAR if k<.98 else cairo.FILTER_FAST)
+    c.set_source(q); c.paint_with_alpha(1-.6*u); f.flush(); return f
+def anim_flip(draw):
+    global FLIP,UP
+    FLIP=not FLIP; UP=54*FLIP; a=picture(draw); FLIP=not FLIP; UP=54*FLIP; b=picture(draw); buzz(18,50); t0=time.monotonic(); n=0
+    while 1:
+        t=(time.monotonic()-t0+.012)/TURN
+        if t>=1: break
+        push(turn_frame(a,b,t)); n+=1; time.sleep(max(0,t0+n/60-time.monotonic()))      # even steps, 60 a second
+    push(b); log('turned with',n,'pictures')
+def count(n=None):
+    if n is None: return int(rd(N) or 0)
+    os.makedirs(os.path.dirname(N),exist_ok=True)
+    with open(N,'w') as f: f.write(str(n)); f.flush(); os.fsync(f.fileno())
+# ---- readings
+ZT={rd(z+'/type'):z+'/temp' for z in glob.glob('/sys/class/thermal/thermal_zone*')}
+CZ=[p for t,p in ZT.items() if t.startswith('cpu')]; last=None
+def cpu():
+    global last
+    v=[int(x) for x in rd('/proc/stat','cpu 0 0 0 0 0').split('\n')[0].split()[1:9]]; now=(sum(v),v[3]+v[4]); a,last=last,now
+    return None if not a or now[0]<=a[0] else round(100*(1-(now[1]-a[1])/(now[0]-a[0])))
+def mob():
+    try: return json.load(open('/run/flip5-5g.json'))['interface']
+    except Exception: return ''
+nl=None; nv={}
+def net():
+    """bytes per second (down, up) for 5G and Wi-Fi; None = no link or not measured yet"""
+    global nl,nv
+    now=time.monotonic()
+    if nl and now-nl[0]<.8: return nv
+    c={}
+    for n,i in (('5G',mob()),('Wi-Fi','wlan0')):
+        b='/sys/class/net/%s/statistics/'%i
+        if i and os.path.exists(b): c[n]=(i,int(rd(b+'rx_bytes')),int(rd(b+'tx_bytes')))
+    o=nl; nl=(now,c); nv={}
+    for n in ('5G','Wi-Fi'):
+        a=o and o[1].get(n); d=c.get(n)
+        nv[n]=None if not a or not d or a[0]!=d[0] or now-o[0]>5 or d[1]<a[1] or d[2]<a[2] else tuple(speed((d[k]-a[k])/(now-o[0])) for k in (1,2))
+    return nv
+def speed(b):
+    b/=1000
+    return ('%.0f'%b,'KB/s') if b<999.5 else ('%.1f'%(b/1000),'MB/s') if b<99950 else ('%.0f'%(b/1000),'MB/s')
+def proxy():
+    try: want=json.load(open('/etc/flip5/router.json')).get('proxy',True)
+    except Exception: want=False
+    live=any(l.split()[1].endswith(':1ED2') and l.split()[3]=='0A' for l in rd('/proc/net/tcp','').split('\n')[1:] if l)
+    ap=rd('/sys/class/net/ap0/operstate','')=='up'
+    if want and live and os.path.exists('/run/flip5-hotspot-asleep'): return 'asleep'
+    if want and live and os.path.exists('/run/flip5-hotspot-hold'): return 'on'      # closed for some seconds while the phone joins a Wi-Fi
+    return ('on' if live and ap else 'waiting') if want else 'stopping' if live or ap else 'off'
+def read(): 
+    ct=max([int(rd(p) or 0) for p in CZ] or [0]); st=proxy()
+    return dict(bat=int(rd(BAT+'capacity')),plug=rd('/sys/class/power_supply/max77705-charger/online')=='1',usb=rd('/run/flip5-usb',''),full=rd('/sys/class/power_supply/max77705-charger/status')!='Charging',cpu=cpu(),chip=round(ct/1000),temp=round(int(rd(ZT.get('aoss0-thermal',''),'0'))/1000),net=net(),use=usage(),exit=exitip(st in('on','asleep')),cl=clients() if st=='on' else [],proxy=st,wifi=wifi_state(),names=names())
+# ---- drawing
+GREEN,AMBER,RED,GREY,WHITE=(.20,.82,.45),(1,.70,.20),(1,.35,.32),(.58,.61,.66),(.96,.97,.98)
+def text(c,t,x,y,z,col,bold=False,al='l'):
+    c.select_font_face('Lato',0,1 if bold else 0); c.set_font_size(z); c.set_source_rgb(*col); e=c.text_extents(t)
+    c.move_to(x-(e.x_advance/2 if al=='c' else e.x_advance if al=='r' else 0),y); c.show_text(t); c.new_path(); return e.x_advance
+def box(c,x,y,w,h,r,col):
+    c.new_path(); c.arc(x+w-r,y+r,r,-1.5708,0); c.arc(x+w-r,y+h-r,r,0,1.5708); c.arc(x+r,y+h-r,r,1.5708,3.1416); c.arc(x+r,y+r,r,3.1416,4.7124); c.close_path(); c.set_source_rgb(*col); c.fill()
+def box_edge(c,x,y,w,h,r,col,edge=(.20,.22,.27),lw=1.5):
+    box(c,x,y,w,h,r,col)
+    c.new_path(); c.arc(x+w-r,y+r,r,-1.5708,0); c.arc(x+w-r,y+h-r,r,0,1.5708); c.arc(x+r,y+h-r,r,1.5708,3.1416); c.arc(x+r,y+r,r,3.1416,4.7124); c.close_path()
+    c.set_source_rgb(*edge); c.set_line_width(lw); c.stroke()
+BG=(.085,.095,.118)
+def tile(c,x,icon,val,unit,col):
+    y=494; box_edge(c,x,y,220,196,32,BG); icon(c,x+110,y+46)
+    c.select_font_face('Lato',0,1); c.set_font_size(92); a=c.text_extents(val).x_advance; c.set_font_size(38); b=c.text_extents(unit).x_advance; m=x+110-(a+b+4)/2
+    text(c,val,m,y+160,92,col,True); text(c,unit,m+a+4,y+160,38,GREY,True)
+def netbox(c,x,name,v):
+    y=366; box_edge(c,x,y,342,116,30,BG); text(c,name,x+26,y+73,38,GREY,True); a,u=v[0] if v else ('–',''); a='%.0f'%float(a) if len(a)>3 else a
+    tri(c,x+138,y+59,1,GREEN); text(c,a,x+254,y+76,52,WHITE,True,'r'); text(c,u,x+260,y+76,28,GREY)
+def tri(c,x,y,d,col,z=1): c.new_path(); c.move_to(x-12*z,y-8*d*z); c.line_to(x+12*z,y-8*d*z); c.line_to(x,y+10*d*z); c.close_path(); c.set_source_rgb(*col); c.fill()
+def pen(c,col,lw=4): c.set_source_rgb(*col); c.set_line_width(lw); c.set_line_cap(1); c.set_line_join(1); c.new_path()
+def i_bat(frac,plug,col):
+    def f(c,x,y):
+        pen(c,GREY); c.rectangle(x-34,y-17,62,34); c.stroke(); c.move_to(x+35,y-6); c.line_to(x+35,y+6); c.stroke(); c.rectangle(x-28,y-11,max(3,50*frac),22); c.set_source_rgb(*col); c.fill()
+        if plug: c.new_path(); [c.line_to(x-3+a,y+b) for a,b in((5,-20),(-11,3),(-1,3),(-5,20),(11,-4),(1,-4))]; c.close_path(); c.set_source_rgb(1,1,1); c.fill_preserve(); c.set_source_rgb(*BG); c.set_line_width(3); c.stroke()
+    return f
+def i_cpu(c,x,y):
+    pen(c,GREY); c.rectangle(x-17,y-17,34,34); c.stroke(); c.rectangle(x-6,y-6,12,12); c.fill()
+    for k in(-9,0,9):
+        for a,b,e,g in((x+k,y-25,x+k,y-19),(x+k,y+19,x+k,y+25),(x-25,y+k,x-19,y+k),(x+19,y+k,x+25,y+k)): c.move_to(a,b); c.line_to(e,g)
+    c.stroke()
+def i_temp(c,x,y): pen(c,GREY); c.arc(x,y+14,11,-.9,4.04); c.line_to(x-7,y-17); c.arc(x,y-17,7,3.1416,0); c.close_path(); c.stroke(); c.arc(x,y+14,5,0,6.2832); c.fill(); c.move_to(x,y+10); c.line_to(x,y-8); c.stroke()
+def i_dev(c,x,y,col): pen(c,col); c.arc(x,y-12,10,0,6.2832); c.stroke(); c.arc(x,y+24,20,3.35,6.07); c.stroke()
+def i_globe(c,x,y,col): pen(c,col,3.5); c.arc(x,y,22,0,6.2832); c.stroke(); c.save(); c.translate(x,y); c.scale(.45,1); c.arc(0,0,22,0,6.2832); c.restore(); c.stroke(); c.move_to(x-22,y); c.line_to(x+22,y); c.stroke()
+def size(b): return ('%.0f'%(b/1e6),'MB') if b<999.5e6 else ('%.1f'%(b/1e9),'GB') if b<99.95e9 else ('%.0f'%(b/1e9),'GB')
+def usage():
+    try: return json.load(open('/run/flip5-usage.json'))
+    except Exception: return None
+# ---- exit address (where websites think the devices are) and the devices on the hotspot
+EX=dict(p=None,t=-1e9,ip='',cc='',bad=0,on=False)
+def exitip(on,wait=False):
+    """asks at most once a minute and only while the page is lit; read() calls it"""
+    now=time.monotonic(); p=EX['p']
+    if on and not EX['on']: EX['t']=-1e9; EX['ip']=''
+    EX['on']=on
+    if p and (wait or p.poll() is not None):
+        o=p.communicate()[0]; EX['p']=None; d=dict(l.split('=',1) for l in o.split('\n') if '=' in l)
+        if d.get('ip'): EX.update(ip=d['ip'],cc=d.get('loc',''),bad=0)
+        else: EX['bad']+=1; EX['t']=now-50           # next try in 10 s
+    if on and not EX['p'] and now-EX['t']>60:
+        EX['t']=now; EX['p']=subprocess.Popen(['curl','-4','-s','-m','12','-x','http://127.0.0.1:7891','https://www.cloudflare.com/cdn-cgi/trace'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+        if wait: exitip(on,True)
+    return None if not on else ('No answer','') if EX['bad']>1 else (EX['ip'] or '…',EX['cc'])
+CLI=dict(t=-1e9,n=[])
+def clients():
+    now=time.monotonic()
+    if now-CLI['t']>4:
+        CLI['t']=now
+        try: o=subprocess.run(['iw','dev','ap0','station','dump'],capture_output=True,text=True,timeout=3).stdout
+        except Exception: o=''
+        try: own=json.load(open('/etc/flip5/devices.json'))
+        except Exception: own={}
+        L={l.split()[1].lower():l.split() for l in rd('/run/flip5-router/leases','').split('\n') if len(l.split())>3}; n=[]
+        for l in o.split('\n'):
+            if l.startswith('Station '):
+                m=l.split()[1].lower(); q=L.get(m); n.append((own.get(m) or (q[3] if q and q[3]!='*' else 'Device '+(q[2].rsplit('.',1)[1] if q else m[-5:])),q[2] if q else ''))
+        CLI['n']=sorted(n,key=lambda d:(d[0].lower(),d[1]))
+    return CLI['n']
+def name(c,t,x,y,z,col):
+    """device names can be in any language"""
+    f='Lato' if all(ord(k)<0x250 for k in t) else 'Noto Sans CJK SC'
+    c.select_font_face(f,0,1); c.set_font_size(z); c.set_source_rgb(*col); c.move_to(x,y); c.show_text(t); c.new_path()
+def fit(c,t,z,w):
+    c.select_font_face('Lato' if all(ord(k)<0x250 for k in t) else 'Noto Sans CJK SC',0,1); c.set_font_size(z)
+    if c.text_extents(t).x_advance<=w: return t
+    while t and c.text_extents(t+'…').x_advance>w: t=t[:-1]
+    return t+'…'
+def info(c,s):
+    """devices, exit country, hotspot data of today; a tap shows everything"""
+    y=242; n=len(s.get('cl') or []); e=s.get('exit'); u=s.get('use'); live=s['proxy']=='on'; box_edge(c,24,y,700,112,30,BG)
+    i_dev(c,72,y+54,GREEN if n else GREY); text(c,str(n) if live else '–',106,y+74,52,WHITE if n else GREY,True)
+    cc=e and (e[1] or '…') or '–'; i_globe(c,238,y+56,GREY); text(c,cc,274,y+74,52,GREY if len(cc)<2 else AMBER if cc=='CN' else WHITE,True)
+    tri(c,428,y+46,-1,(.40,.66,1)); tri(c,444,y+66,1,GREEN); a,b=size(u['today']) if u else ('–',''); k=text(c,a,474,y+74,52,WHITE,True); text(c,b,482+k,y+74,30,GREY)
+    pen(c,GREY,4.5); c.move_to(684,y+42); c.line_to(698,y+56); c.line_to(684,y+70); c.stroke()
+def rows(s):
+    """everything that is not on the main page: (left, right) pairs"""
+    e=s.get('exit'); u=s.get('use'); f=lambda b:' '.join(size(b)); L=[(n,a or 'no address yet') for n,a in s.get('cl') or []]
+    if e: L.append(('Exit IP',e[0]))
+    if u: L+=[('Data today',f(u['today'])),('Data this month',f(u['month']))]
+    for n in('5G','Wi-Fi'):
+        v=s['net'].get(n)
+        if v: L.append((n+' upload',' '.join(v[1])))
+    return L+[('Processor',"%d°C"%s['chip'])]
+# ---- Wi-Fi: switch, list of networks, keyboard. The network manager (flip5-netd) does the work; it is asked in the background.
+WF=dict(more=0,hit=None,five=[],view=False,kb='',p=0,scan=[],saved=[],ssid='',mode='',join='',jt=0,n=None,note='',good=False,text='',shift=0,sym=False,show=True,busy=False,asked=False,ts=-1e9,ta=-1e9,sw=None)
+WP=os.pipe(); WR=[]; [os.set_blocking(q,False) for q in WP]
+def net_do(**m):
+    def job():
+        try:
+            q=socket.socket(socket.AF_UNIX); q.settimeout(75); q.connect('/run/flip5/net.sock'); q.sendall((json.dumps(m)+'\n').encode()); b=b''
+            while 1:
+                d=q.recv(65536)
+                if not d: break
+                b+=d
+            q.close(); a=json.loads(b)
+        except Exception: a=dict(ok=False,msg='No answer')
+        WR.append((m['cmd'],a))
+        try: os.write(WP[1],b'x')
+        except OSError: pass
+    threading.Thread(target=job,daemon=True).start()
+def wifi_state():
+    """(switched on, connected to a Wi-Fi)"""
+    q=WF['sw']; on=q[0] if q and time.monotonic()-q[1]<4 else not os.path.exists('/run/flip5/wifi-off')
+    try:
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as k: a=socket.inet_ntoa(fcntl.ioctl(k.fileno(),0x8915,struct.pack('256s',b'wlan0'))[20:24])
+    except OSError: a=''
+    return on,on and a not in('','192.168.50.1')
+NM=dict(t=-1e9,w='',h='')
+def names():
+    """(Wi-Fi the phone is connected to, own hotspot) for the top line; asked every 4 seconds at most"""
+    now=time.monotonic()
+    if now-NM['t']>4:
+        NM.update(t=now,w='',h='')
+        if wifi_state()[1]:
+            try: NM['w']=next((l.split(':',1)[1].strip() for l in subprocess.run(['iw','dev','wlan0','link'],capture_output=True,text=True,timeout=3).stdout.split('\n') if l.strip().startswith('SSID:')),'')
+            except Exception: pass
+            if '\\x' in NM['w']:
+                try: NM['w']=NM['w'].encode('latin-1','ignore').decode('unicode_escape').encode('latin-1').decode()
+                except UnicodeError: pass
+        try: NM['h']=json.load(open('/etc/flip5/router.json')).get('name','')
+        except Exception: pass
+    return NM['w'],NM['h']
+def topline(c,s):
+    """Wi-Fi name, clock, hotspot name"""
+    text(c,time.strftime('%H:%M'),374,68,44,WHITE,True,'c'); w,h=s['names']; dim=(.42,.44,.50)
+    on,ok=s['wifi']; fan(c,52,64,3 if ok else 0,GREEN if ok else dim,.62); name(c,fit(c,w if ok else '–',28,204),82,64,28,WHITE if ok else dim)
+    live=s['proxy'] in('on','asleep'); t=fit(c,h if live else '–',28,204); col=WHITE if s['proxy']=='on' else dim; x=666-c.text_extents(t).x_advance; name(c,t,x,64,28,col)
+    k=GREEN if s['proxy']=='on' else dim; c.new_path(); c.arc(694,55,4.5,0,6.2832); c.set_source_rgb(*k); c.fill(); c.set_line_width(3.5); c.set_line_cap(1)      # antenna sign: the phone sends
+    for q in(11,19):
+        for a in(-.8,2.34): c.new_path(); c.arc(694,55,q,a,a+1.6); c.stroke()
+def wifi_switch():
+    q=WF['sw']; now=time.monotonic()
+    if q and now-q[1]<1: return
+    on=not wifi_state()[0]; buzz(32,80); log('tap: wifi','on' if on else 'off'); WF.update(sw=(on,now),scan=[],ssid='',join='',note='',ts=now-2,mode='' if on else 'off'); net_do(cmd='power',on=on)
+def wifi_open(): WF.update(view=True,scan=[],more=2,kb='',p=0,join=WF['join'] if time.monotonic()-WF['jt']<75 else '',note='',text='',ts=-1e9,ta=-1e9)
+def wifi_close(): WF.update(view=False,kb='',text='',note='')      # joining goes on
+def wifi_poll(now):
+    """while the window is open: state every second or two, a search when it opens"""
+    if not wifi_state()[0]: return
+    if not WF['asked'] and now-WF['ta']>(.4 if WF['join'] or WF['mode']!='wifi' else 2): WF.update(asked=True,ta=now); net_do(cmd='status')
+    if not WF['busy'] and not WF['join'] and (WF['more']>0 or not WF['scan'] and now-WF['ts']>4): WF.update(busy=True,ts=now); net_do(cmd='list',fresh=True)
+    if WF['join'] and now-WF['jt']>100: WF.update(join='',note='No answer',good=False)
+def wifi_got():
+    try: os.read(WP[0],64)
+    except BlockingIOError: pass
+    while WR:
+        c,a=WR.pop(0)
+        if c=='list':
+            WF.update(busy=False,ts=time.monotonic(),more=WF['more']-1)
+            if a['ok'] and wifi_state()[0]:
+                try: own=json.load(open('/etc/flip5/router.json')).get('name')
+                except Exception: own=''
+                new={q[0]:q for q in a['scan'] if q[0] not in(own,'Flip5-Setup')}; WF.update(scan=[new.pop(q[0],q) for q in WF['scan']]+list(new.values()),saved=a['saved'],five=a.get('five',[]))
+        elif c=='status':
+            WF['asked']=False
+            if not a['ok']: continue
+            WF.update(mode=a['mode'],saved=a['saved'],ssid=a['ssid'] if a['mode']=='wifi' else ''); e=a.get('res')
+            if WF['join'] and e and WF['n'] and e['n']==WF['n']:
+                if e['ok']: WF.update(text='',ssid=e['ssid'])
+                WF.update(join='',good=e['ok'],note='Connected' if e['ok'] else 'Wrong password?' if e['why'] else 'Could not join',bad='' if e['ok'] else e['ssid'])
+        elif c in('add','join'):
+            if a['ok']: WF['n']=a['n']
+            else: WF.update(join='',note=a['msg'][:40],good=False)
+def nets():
+    """connected one first, then the saved ones, then by strength; networks found later come last, so nothing moves under the finger"""
+    L=list(WF['scan']); me=WF['ssid']
+    if me and L and all(q[0]!=me for q in L): L.append([me,-60,True])
+    return sorted(L,key=lambda q:(q[0]!=me,q[0] in WF['five'],q[0] not in WF['saved']))
+def wifi_join(n,pw=None):
+    WF.update(join=n,jt=time.monotonic(),n=None,note='',kb=''); log('tap: join a Wi-Fi'); net_do(cmd='join',ssid=n) if pw is None else net_do(cmd='add',ssid=n,password=pw)
+def kb_keys():
+    """(x, y, width, height, label, what it does)"""
+    Y=lambda r:196+r*99; U=73.2; H1=90; L=[]
+    if WF['sym']: R=['!@#$%^&*()','-_=+[]{}\\|',';:\'"`~<>/?',',.']
+    else: R=['1234567890','qwertyuiop','asdfghjkl','zxcvbnm']
+    if WF['shift'] and not WF['sym']: R=[q.upper() for q in R]
+    for r,q in enumerate(R):
+        x=8+(10-len(q))*U/2 if r<3 or not WF['sym'] else 8+1.5*U
+        for k,t in enumerate(q):
+            f=3.5 if WF['sym'] and r==3 else 1; L.append((x+k*U*f+3,Y(r),U*f-6,H1,t,'key'))
+    if not WF['sym']: L.append((11,Y(3),1.5*U-8,H1,'','shift'))
+    L+=[(8+8.5*U+3,Y(3),1.5*U-6,H1,'','back'),(24,Y(4),150,H1,'Close','close'),(182,Y(4),112,H1,'abc' if WF['sym'] else '#+=','sym'),(302,Y(4),204,H1,'','space'),(514,Y(4),210,H1,'Join','join')]
+    return L
+def kb_hit(x,y):
+    d=lambda b:max(b[0]-x,x-b[0]-b[2],0)+max(b[1]-y,y-b[1]-b[3],0); b=min(kb_keys(),key=d); return b if d(b)<14 else None
+KT=dict(up=-1e9,dn=-1e9,k=None,p=(0,0))
+def kb_bounce(x,y,t):
+    """True when this touch is the same tap once more: the glass lost the finger for a moment. t = time of the touch itself"""
+    k=(kb_hit(x,y) or (None,None))[:2]; gap=t-KT['up']; dn=t-KT['dn']; near=(x-KT['p'][0])**2+(y-KT['p'][1])**2<70**2
+    b=gap<.04 and (k==KT['k'] or near)      # measured: trembling 6 to 9 ms, real double taps 84 ms and more
+    if k==KT['k'] and dn<.6: log('key: same place again after %d ms, finger away %d ms:'%(dn*1000,gap*1000),'ignored' if b else 'counted')
+    KT.update(dn=t,p=(x,y),k=KT['k'] if b else k); return b
+def kb_press(x,y):
+    """letters count when the finger comes down; True = used"""
+    if 640<=x<=724 and 108<=y<=188: buzz(18,50); WF['show']=not WF['show']; return True
+    b=kb_hit(x,y); a=b and b[5]
+    if not a or a in('close','join'): return False
+    buzz(16,50); t=WF['text']; WF['hit']=b[:2]
+    if a in('key','space'):
+        if len(t)<63: WF['text']=t+(b[4] or ' ')
+        if WF['shift']==1: WF['shift']=0
+    elif a=='back': WF['text']=t[:-1]
+    elif a=='shift': WF['shift']=(WF['shift']+1)%3
+    elif a=='sym': WF['sym']=not WF['sym']
+    return True
+def wifi_tap(P):
+    """a tap in the window; 'close' = back to the page, True = something changed"""
+    if WF['kb']:
+        a,b=(kb_hit(*q) for q in P); a=a and b and a[5]==b[5] and a[5]
+        if a=='close': buzz(24,65); WF.update(kb='',text='')
+        elif a=='join' and len(WF['text'])>=8: buzz(30,75); wifi_join(WF['kb'],WF['text'])
+        else: return False
+        return True
+    if inside(LB,*P): buzz(24,65); return 'close'
+    if inside(WT,*P): wifi_switch(); return True
+    if not wifi_state()[0]: return False
+    L=nets(); m=pages(L)
+    if inside(RB,*P):
+        buzz(26,70); WF['p']+=1
+        if WF['p']>=m: WF['p']=0; WF.update(note='',more=3)
+        return True
+    if WF['join']: return False
+    for k,(n,_,sec) in enumerate(L[WF['p']*ROWS:(WF['p']+1)*ROWS]):
+        if inside((24,152+k*66,700,66),*P):
+            if n==WF['ssid'] or n in WF['five']: return False
+            buzz(26,70)
+            if not sec: wifi_join(n,'')
+            elif n in WF['saved'] and WF.get('bad')!=n: wifi_join(n)
+            else: WF.update(kb=n,shift=0,sym=False,show=True,note='',text=WF['text'] if WF.get('bad')==n else '')
+            return True
+    return False
+def wifi_key(): return repr([WF[k] for k in('hit','kb','p','scan','saved','ssid','join','note','text','shift','sym','show','busy')])+str(wifi_state())
+def fan(c,x,y,n,col,z=1):
+    """Wi-Fi sign, n of 3 arcs lit"""
+    c.set_line_cap(1); c.set_line_width(5.5*z)
+    for k in(3,2,1): c.new_path(); c.arc(x,y,13*k*z,-2.27,-.87); c.set_source_rgb(*(col if k<=n else (.27,.29,.33))); c.stroke()
+    c.new_path(); c.arc(x,y-1,4.5*z,0,6.2832); c.set_source_rgb(*col); c.fill()
+def switch(c,x,y,sw,sh,on,col=GREEN): box(c,x,y,sw,sh,sh/2,col if on else (.27,.29,.33)); c.new_path(); c.arc(x+(sw-sh/2 if on else sh/2),y+sh/2,sh/2-6,0,6.2832); c.set_source_rgb(1,1,1); c.fill()
+def wifibox(c,s):
+    x,y=382,366; on,ok=s['wifi']; v=s['net'].get('Wi-Fi') if ok else None; box_edge(c,x,y,342,116,30,BG); fan(c,x+46,y+76,3 if on else 0,GREEN if ok else AMBER if on else GREY,1.05)
+    if on: a,u=v[0] if v else ('–',''); a='%.0f'%float(a) if len(a)>3 else a; text(c,a,x+166,y+74,44,WHITE,True,'r'); text(c,u,x+171,y+74,24,GREY)
+    else: text(c,'Off',x+96,y+72,38,GREY,True)
+    switch(c,x+240,y+31,88,54,on)
+def wifi(c,s,dx=0,dy=0):
+    c.set_source_rgb(0,0,0); c.paint(); c.translate(dx,dy); small(c)
+    if WF['kb']: keyboard(c); return
+    on=wifi_state()[0]; L=nets() if on else []; m=pages(L); p=min(WF['p'],m-1); text(c,'Wi-Fi',40,132,40,WHITE,True); switch(c,592,88,108,58,on)
+    t,col=('Joining…',AMBER) if WF['join'] else (WF['note'],GREEN if WF['good'] else AMBER) if WF['note'] else ('Searching…',GREY) if on and WF['busy'] and L else ('',GREY); text(c,t,560,130,32,col,True,'r')
+    if not L: text(c,'Searching…' if on else 'Off',374,360,46,GREY,True,'c')
+    for k,(n,q,sec) in enumerate(L[p*ROWS:(p+1)*ROWS]):
+        y=156+k*66; me=n==WF['ssid']; j=n==WF['join']; box_edge(c,24,y,700,58,18,(.07,.20,.13) if me else (.24,.17,.06) if j else BG,(.18,.52,.32) if me else (.60,.44,.20) if j else (.20,.22,.27),1.5)
+        fan(c,64,y+43,3 if q>-62 else 2 if q>-74 else 1,GREEN if me else GREY if n in WF['five'] else WHITE,.8); g=n in WF['five'] and not me; name(c,fit(c,n,32,480),106,y+41,32,(.42,.44,.50) if g else WHITE)
+        if me: pen(c,GREEN,6); c.move_to(664,y+30); c.line_to(676,y+42); c.line_to(698,y+16); c.stroke()
+        elif g: text(c,'5 GHz',700,y+39,26,(.42,.44,.50),al='r')
+        elif sec: z=(.40,.66,1) if n in WF['saved'] else GREY; pen(c,z,4); c.arc(682,y+24,8,3.1416,0); c.stroke(); box(c,669,y+25,26,20,5,z)      # blue lock: password is saved
+    b=(24,566,340 if on else 700,124); box_edge(c,*b,40,(.12,.135,.16),(.28,.31,.38),2); text(c,'Close',b[0]+b[2]/2,b[1]+76,40,WHITE,True,'c')
+    if on: box_edge(c,*RB,40,(.10,.20,.40),(.26,.44,.78),2); text(c,'Search' if p==m-1 else 'More',RB[0]+170,RB[1]+76,40,WHITE,True,'c')
+def keyboard(c):
+    n=WF['kb']; t=WF['text']; f='DejaVu Sans Mono'; name(c,fit(c,n,34,560),40,94,34,(.62,.79,1)); box_edge(c,24,110,700,74,20,BG,(.26,.44,.78),2)
+    q=t if WF['show'] else '•'*len(t); c.select_font_face(f,0,0); z=36; c.set_font_size(z)
+    while q and c.text_extents(q).x_advance>570: q=q[1:]
+    if t: c.set_source_rgb(*WHITE); c.move_to(44,160); c.show_text(q); x=c.get_current_point()[0]; c.new_path()
+    else: text(c,'Password',52,159,34,(.36,.38,.43)); x=42
+    c.set_source_rgb(.40,.66,1); c.rectangle(x+2,126,4,42); c.fill()
+    pen(c,GREY,4); c.move_to(660,147); c.curve_to(672,128,696,128,708,147); c.curve_to(696,166,672,166,660,147); c.stroke(); c.arc(684,147,7,0,6.2832); c.fill()
+    if WF['show']: pass
+    else: pen(c,GREY,4); c.move_to(664,168); c.line_to(704,126); c.stroke()
+    for x,y,w1,h,l,a in kb_keys():
+        g=a=='join' and len(t)>=8; lit=a=='shift' and WF['shift']
+        box(c,x,y,w1,h,16,(.40,.66,1) if WF['hit']==(x,y) else (.13,.36,.75) if g else (.62,.79,1) if lit else (.17,.185,.215) if a in('key','space') else (.105,.117,.142)); m=x+w1/2; e=y+h/2
+        if a=='key': text(c,l,m,e+15,44,WHITE,False,'c')
+        elif l: text(c,l,m,e+12,34,WHITE if a!='join' or g else (.42,.44,.50),True,'c')
+        elif a=='shift':
+            k=(.05,.10,.20) if lit else WHITE; pen(c,k,4); [c.line_to(m+u,e+v) for u,v in((0,-22),(22,2),(10,2),(10,16),(-10,16),(-10,2),(-22,2))]; c.close_path(); c.fill_preserve() if lit else None; c.stroke()
+            if WF['shift']==2: c.move_to(m-10,e+26); c.line_to(m+10,e+26); c.stroke()
+        elif a=='back': pen(c,WHITE,4); [c.line_to(m+u,e+v) for u,v in((-28,0),(-10,-18),(26,-18),(26,18),(-10,18))]; c.close_path(); c.stroke(); c.move_to(0+m,e-7); c.line_to(m+14,e+7); c.move_to(m+14,e-7); c.line_to(m,e+7); c.stroke()
+        elif a=='space': pen(c,GREY,5); c.move_to(m-46,e+8); c.line_to(m-46,e+16); c.line_to(m+46,e+16); c.line_to(m+46,e+8); c.stroke()
+# ---- QR code of the own hotspot: tap the 5G box, scan with another phone
+GB=(24,366,342,116); QR=dict(view=False,m=[],name='',pw='')
+def qr_open():
+    QR.update(view=True,m=[],name='',pw='')
+    try:
+        k=json.load(open('/etc/flip5/router.json')); e=lambda t:''.join('\\\\'[:1]+q if q in '\\\\;,:"' else q for q in t); QR.update(name=k['name'],pw=k['password'])
+        o=subprocess.run(['qrencode','-t','ASCII','-m','0','-l','M','-r','/dev/stdin','-o','-'],input=('WIFI:T:WPA;S:%s;P:%s;;'%(e(k['name']),e(k['password']))).encode(),capture_output=True,timeout=5).stdout.decode()
+        QR['m']=[l.ljust(max(map(len,o.split('\n'))))[::2] for l in o.split('\n') if l]
+    except Exception as x: log('qr code:',type(x).__name__)
+    if proxy()=='asleep': subprocess.Popen(['/usr/local/sbin/flip5-router','wake'],stdout=subprocess.DEVNULL)      # nobody can join a sleeping hotspot
+def qrwin(c,s,dx=0,dy=0):
+    c.set_source_rgb(0,0,0); c.paint(); c.translate(dx,dy); small(c); m=QR['m']; off=s['proxy'] in('off','stopping')
+    if off or not m: text(c,'Hotspot is off' if off else 'No QR code',374,300,46,GREY,True,'c'); text(c,'Switch Proxy on first' if off else '',374,360,34,GREY,False,'c')
+    else:
+        n=len(m); q=int(376/n); w1=n*q; x,y=374-w1/2,72+q*2; box(c,x-3*q,y-3*q,w1+6*q,w1+6*q,18,(1,1,1)); c.set_source_rgb(0,0,0); c.set_antialias(cairo.ANTIALIAS_NONE)
+        for j,l in enumerate(m):
+            for i,k in enumerate(l):
+                if k=='#': c.rectangle(x+i*q,y+j*q,q,q)
+        c.fill(); c.set_antialias(cairo.ANTIALIAS_DEFAULT); t=y+w1+3*q; name(c,QR['name'],374-(fit(c,QR['name'],32,640) and c.text_extents(QR['name']).x_advance)/2,t+38,32,WHITE)
+        c.select_font_face('DejaVu Sans Mono',0,0); c.set_font_size(27); c.set_source_rgb(.62,.66,.72); c.move_to(374-c.text_extents(QR['pw']).x_advance/2,t+74); c.show_text(QR['pw']); c.new_path()
+    b=(24,586,700,104); box_edge(c,*b,40,(.12,.135,.16),(.28,.31,.38),2); text(c,'Close',374,b[1]+66,40,WHITE,True,'c')
+DW=dict(view=False,p=0)
+def pages(n): return max(1,(len(n)+ROWS-1)//ROWS)
+def devs(c,n,p,dx=0,dy=0):
+    """window with the details: devices and their addresses first"""
+    c.set_source_rgb(0,0,0); c.paint(); c.translate(dx,dy); small(c); m=pages(n); p%=m
+    text(c,'Details',40,132,40,WHITE,True); text(c,'' if m==1 else '%d / %d'%(p+1,m),708,132,32,GREY,True,'r')
+    for k,(t,a) in enumerate(n[p*ROWS:(p+1)*ROWS]):
+        y=156+k*66; box_edge(c,24,y,700,58,18,(.085,.095,.118),(.20,.22,.27),1.5); name(c,fit(c,t,32,390),46,y+41,32,WHITE); text(c,a,704,y+40,30,(.62,.79,1),al='r')
+    b=(24,566,340 if m>1 else 700,124); box_edge(c,*b,40,(.12,.135,.16),(.28,.31,.38),2); text(c,'Close',b[0]+b[2]/2,b[1]+76,40,WHITE,True,'c')
+    if m>1: box_edge(c,*RB,40,(.10,.20,.40),(.26,.44,.78),2); text(c,'More',RB[0]+170,RB[1]+76,40,WHITE,True,'c')
+def page(c,s,busy=None,dx=0,dy=0):
+    c.set_source_rgb(0,0,0); c.paint(); c.translate(dx,dy); small(c)
+    topline(c,s)
+    b=s['bat']; tile(c,24,i_bat(b/100,s['plug'],RED if b<=15 else AMBER if b<=30 else GREEN),str(b),'%',RED if b<=15 else AMBER if b<=30 else WHITE)
+    u=s['cpu'] or 0; tile(c,264,i_cpu,str(u),'%',RED if u>90 else AMBER if u>70 else WHITE); t=s['temp']; tile(c,504,i_temp,str(t),'°',RED if t>=65 else AMBER if t>=55 else WHITE)
+    netbox(c,24,'5G',s['net'].get('5G')); wifibox(c,s); info(c,s)
+    on=s['proxy']=='on'; k=(busy=='Starting…') if busy else s['proxy'] in('on','waiting','asleep'); zz=s['proxy']=='asleep'; go=(on or zz) and not busy; x,y,w,h=BTN
+    box_edge(c,x,y,w,h,44,(.07,.26,.15) if go else BG,(.18,.52,.32) if go else (.22,.24,.30),2); text(c,'Proxy',x+28,y+90,48,WHITE,True)
+    sw,sh=132,72; sx,sy=x+w-sw-22,y+37; box(c,sx,sy,sw,sh,36,GREEN if go else AMBER if busy or k else (.27,.29,.33)); c.new_path(); c.arc(sx+(sw-36 if k else 36),sy+36,29,0,6.2832); c.set_source_rgb(1,1,1); c.fill()
+    if zz and not busy: m=sx+sw-36; c.new_path(); c.arc(m-1,sy+36,17,.55,5.0); c.arc_negative(m+8,sy+30,14.5,4.75,1.15); c.close_path(); c.set_source_rgb(.10,.36,.22); c.fill()      # moon: the hotspot sleeps, a tap wakes it
+    x,y,w,h=MIC; av=os.path.exists(VOICE); box_edge(c,x,y,w,h,44,(.10,.20,.40) if av else BG,(.26,.44,.78) if av else (.22,.24,.30),2); star(c,x+w/2-9,y+78,50,(.62,.79,1)); star(c,x+w/2+44,y+40,20,(.62,.79,1))
+    x,y,w,h=CAM; box_edge(c,x,y,w,h,44,(.27,.19,.08),(.60,.44,.20),2); m=x+w/2; q=(1,.80,.50); box(c,m-24,y+30,48,24,8,q); box(c,m-48,y+42,96,70,15,q)
+    for a,b in((24,(.27,.19,.08)),(14,q)): c.new_path(); c.arc(m,y+77,a,0,6.2832); c.set_source_rgb(*b); c.fill()
+def star(c,x,y,q,col):
+    c.new_path(); c.move_to(x,y-q)
+    for a,b in((q,0),(0,q),(-q,0),(0,-q)): c.curve_to(x+q*.12*(1 if a>0 or b>0 and a==0 else -1),y+q*.12*(1 if b>0 or a<0 else -1),*(x,y),x+a,y+b)
+    c.close_path(); c.set_source_rgb(*col); c.fill()
+def mic(c,x,y,z,col):
+    box(c,x-15*z,y-42*z,30*z,56*z,15*z,col); c.set_line_width(6*z); c.new_path(); c.arc(x,y,27*z,0,3.1416); c.stroke(); c.move_to(x,y+27*z); c.line_to(x,y+42*z); c.stroke(); c.move_to(x-16*z,y+44*z); c.line_to(x+16*z,y+44*z); c.stroke()
+def words(c,t,x,y,w,h,col,pos=1,sizes=(52,44,38,34)):
+    """wrapped text in any language, as large as fits; pos: 1 = the newest words stay visible, 0 = the first ones"""
+    import gi; gi.require_version('Pango','1.0'); gi.require_version('PangoCairo','1.0')
+    from gi.repository import Pango,PangoCairo
+    c.set_source_rgb(*col)
+    for z in sizes:
+        l=PangoCairo.create_layout(c); f=Pango.FontDescription('Lato, Noto Sans CJK SC'); f.set_absolute_size(z*Pango.SCALE); l.set_font_description(f); l.set_width(int(w*Pango.SCALE)); l.set_wrap(Pango.WrapMode.WORD_CHAR); l.set_spacing(6*Pango.SCALE); l.set_text(t,-1); H1=l.get_pixel_size()[1]
+        if H1<=h: break
+    c.save(); c.rectangle(x,y,w,h); c.clip(); c.move_to(x,y-max(0,H1-h)*pos); PangoCairo.show_layout(c,l); c.restore()
+VT={'load':'Getting ready…','listening':'Listening…','thinking':'Thinking…','speaking':'Assistant','idle':'Assistant','error':'Something went wrong'}
+VB={'listening':('Done','stop'),'thinking':('Stop','stop'),'speaking':('Speak','talk'),'idle':('Speak','talk'),'error':('Try again','')}      # right button: label, what the speech program is told
+def newable(v): return v['s'] in('listening','idle') and os.path.exists(CONV)
+def talk(c,v,dx=0,dy=0):
+    """conversation with agy: what was asked on top, the answer below"""
+    c.set_source_rgb(0,0,0); c.paint(); c.translate(dx,dy); small(c); s=v['s']; blue=(.40,.66,1); dim=(.36,.38,.43)
+    if s=='listening': c.new_path(); c.arc(58,122,14+16*v['level'],0,6.2832); c.set_source_rgb(1,.35,.32); c.fill()
+    else: star(c,58,122,26,blue)
+    text(c,v['note'] if s=='thinking' and v['note'] and not v['text'] else VT[s],104,134,36,GREY)
+    if s in('load','listening'): words(c,v['text'] or ('Go on with our conversation, or tap New' if os.path.exists(CONV) else 'Ask me something, in Chinese or English'),36,170,676,376,WHITE if v['text'] else dim)
+    elif s=='error': words(c,v['text'],36,170,676,376,WHITE,0)
+    else:
+        if v['ask']: words(c,v['ask'],36,158,676,84,(.62,.79,1),0,(34,30))
+        words(c,v['text'] or ('' if s=='thinking' else 'I heard nothing. Tap Speak to try again.'),36,252,676,300,WHITE if v['text'] else dim,1 if s=='thinking' else v['pos'],(44,38,34,30))
+    box_edge(c,*LB,40,(.12,.135,.16),(.28,.31,.38),2); text(c,'Close',LB[0]+170,LB[1]+76,40,WHITE,True,'c')
+    if newable(v): box_edge(c,*NEW,33,(.12,.135,.16),(.28,.31,.38),2); text(c,'New',NEW[0]+72,NEW[1]+44,30,WHITE,True,'c')
+    if s in VB: box_edge(c,*RB,40,(.10,.20,.40),(.26,.44,.78),2); text(c,VB[s][0],RB[0]+170,RB[1]+76,40,WHITE,True,'c')
+def glass(c,b,label):
+    x,y,w,h=b; c.new_path(); q=38
+    c.arc(x+w-q,y+q,q,-1.5708,0); c.arc(x+w-q,y+h-q,q,0,1.5708); c.arc(x+q,y+h-q,q,1.5708,3.1416); c.arc(x+q,y+q,q,3.1416,4.7124); c.close_path(); c.set_source_rgba(.05,.06,.07,.72); c.fill_preserve(); c.set_source_rgba(1,1,1,.38); c.set_line_width(2); c.stroke(); text(c,label,x+w/2,y+h/2+12,36,WHITE,True,'c')
+def over(c):
+    """lies on top of the live picture"""
+    glass(c,CL,'Close'); glass(c,CR,'Turn'); x,y,q=SH; c.new_path(); c.arc(x,y,q-5,0,6.2832); c.set_source_rgba(0,0,0,.35); c.fill_preserve(); c.set_line_width(8); c.set_source_rgb(1,1,1); c.stroke(); c.arc(x,y,q-18,0,6.2832); c.fill()
+def ui(draw):
+    s=cairo.ImageSurface(cairo.FORMAT_ARGB32,H,W); c=cairo.Context(s); c.set_matrix(cairo.Matrix(0,1,-1,0,H,0) if FLIP else cairo.Matrix(0,-1,1,0,0,W)); c.translate(0,-UP); draw(c); s.flush()
+    with open('/dev/shm/flip5-ui.new','wb') as f: f.write(bytes(s.get_data()))
+    os.replace('/dev/shm/flip5-ui.new','/dev/shm/flip5-ui.argb')
+def camview(c,q):
+    c.set_source_rgb(0,0,0); c.paint(); s=q['s']
+    if s=='photo':
+        if q['img'] is None:
+            from PIL import Image
+            i=Image.open(q['file']); i.draft('RGB',(1200,1200)); i.thumbnail((W,H)); i=i.convert('RGBA'); q['img']=(cairo.ImageSurface.create_for_data(bytearray(i.tobytes('raw','BGRA')),cairo.FORMAT_RGB24,*i.size),i.size)
+        g,(w,h)=q['img']; c.set_source_surface(g,(W-w)/2,(H-h)/2); c.paint(); glass(c,CL,'Close'); glass(c,CR,'Again'); return
+    text(c,{'start':'Starting camera…','error':'Camera problem'}.get(s,''),W/2,300,46,WHITE,True,'c')
+    if s=='error': words(c,q['why'],60,340,628,200,GREY)
+    glass(c,CL,'Close')
+def picture(draw):
+    """a page as it lies on the glass"""
+    s=cairo.ImageSurface(cairo.FORMAT_RGB24,H,W); c=cairo.Context(s); c.set_matrix(cairo.Matrix(0,1,-1,0,H,0) if FLIP else cairo.Matrix(0,-1,1,0,0,W)); c.translate(0,-UP); draw(c); s.flush(); return s
+def push(s,to='/dev/fb0'):
+    d=bytes(s.get_data()); st=s.get_stride()
+    with open(to,'r+b',buffering=0) as f: f.write(b''.join(d[y*st:y*st+2880]+b'\0'*64 for y in range(W)))
+def fb(draw): push(picture(draw))
+# ---- screen
+def w(*a):
+    with open(DBG,'w') as f: f.write('w '+' '.join('%02x'%x for x in a))
+def keys(): w(0x9f,0xa5,0xa5); w(0xf0,0x5a,0x5a); w(0xfc,0x5a,0x5a); w(0xf1,0x5a,0x5a)
+def bright(n): keys(); w(0x51,n>>8,n&255); w(0xf7,0x0f)
+def up():
+    if 'msm' in rd('/proc/fb',''): return True
+    n=count()
+    if n>=2: log('kept off after',n,'bad starts; run: flip5-cover reset'); return False
+    count(n+1)      # the modem waits until the page is up (flip5-modem.service), so only one big driver starts at a time
+    for m in (['b5q_dispvote'],['b5q_cover_ov'],['panel-samsung-s6e3fc5-b5q'],['msm','separate_gpu_kms=1']):
+        r=subprocess.run(['modprobe',*m],timeout=60)
+        if r.returncode: log('could not load',m[0]); return False
+    for _ in range(300):
+        if os.path.exists(DBG) and 'msm' in rd('/proc/fb',''): open(LOADED,'w').close(); time.sleep(1); return True      # the modem starts now
+        time.sleep(.1)
+    log('screen did not come up'); return False
+def cure(draw):
+    """After power-on the panel shows noise until its refresh rate is changed once (60, 90, 60 Hz) with frames arriving."""
+    keys(); w(0xc2,0x17); w(0x51,0x01,0x90)
+    for v in (0x08,0x00,0x18):
+        w(0x60,v,0); w(0xf7,0x0f)
+        for _ in range(4): fb(draw); time.sleep(.3)      # shorter pauses (.12) left the picture disturbed, 26 Dec 2026
+    open(OK,'w').close()
+def touchdev():
+    for p in glob.glob('/sys/class/input/event*'):
+        if rd(p+'/device/name')=='Flip 5 cover touch': return '/dev/input/'+os.path.basename(p)
+V=dict(p=None,view=False,s='load',text='',level=0,buf=b'',t=0,ask='',note='',pos=0)
+OLD=[]
+def reap(now=False):
+    for x in OLD[:]:
+        p,end=x
+        if p.poll() is None and (now or time.monotonic()>end):
+            try: os.killpg(p.pid,9)
+            except OSError: pass
+            p.wait()
+        if p.poll() is not None: OLD.remove(x)
+def vstop():
+    """ends the speech program; nothing of it stays in memory"""
+    p=V['p']; V['p']=None
+    if p:
+        try: p.stdin.write(b'quit\n'); p.stdin.close()
+        except OSError: pass
+        p.stdout.close(); OLD.append((p,time.monotonic()+3))
+VOICE='/usr/local/sbin/flip5-voice'      # a voice assistant is not part of this project; without it the button is grey and does nothing
+def vstart():
+    """one run per window: the microphone starts at once, the models and agy load meanwhile"""
+    vstop(); reap(True); V.update(view=True,s='load',text='',level=0,buf=b'',t=time.monotonic(),ask='',note='',pos=0)
+    V['p']=subprocess.Popen(['/usr/local/sbin/flip5-voice','assistant'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True); os.set_blocking(V['p'].stdout.fileno(),False)
+def vsend(l):
+    try: V['p'].stdin.write((l+'\n').encode()); V['p'].stdin.flush()
+    except (OSError,AttributeError): pass
+def vread():
+    """events from the speech program; True when something changed"""
+    try: b=os.read(V['p'].stdout.fileno(),65536)
+    except BlockingIOError: return False
+    if not b:
+        V['p'].wait(); V['p']=None
+        if V['view'] and V['s']!='error': V.update(s='error',text='The speech program stopped'); return True
+        return False
+    V['t']=time.monotonic(); *L,V['buf']=(V['buf']+b).split(b'\n')
+    for l in L:
+        e=json.loads(l); k=e['s']
+        if k=='ready': continue
+        if k=='error': log('speech:',e['why']); V.update(s=k,text=e['why'])
+        elif k=='idle': V.update(s=k,level=0,pos=0,**({} if e['heard'] else dict(ask='',text='')))
+        elif k=='listening': V.update(s=k,text=e['text'],level=e['level'],ask='',note='',pos=0)
+        elif k=='thinking': V.update(s=k,text=e['text'],ask=e['ask'],note=e['note'],pos=0)
+        elif k=='speaking': V.update(s=k,text=e['text'],pos=e.get('pos',0))
+    return bool(L)
+Q=dict(view=False,s='start',p=None,buf=b'',img=None,file='',why='',rot=270,t=0)
+def cam_open():
+    try: Q['rot']=int(json.load(open(CJ))['rotate'])
+    except Exception: pass
+    vstop(); ui(over); Q.update(view=True,s='start',buf=b'',img=None,why='',t=time.monotonic())
+    Q['p']=subprocess.Popen(['/bin/sh','-c','/usr/local/sbin/flip5-camera start </dev/null >&2 && exec /usr/local/sbin/flip5-photo --live %d'%Q['rot']],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=open('/run/flip5-camera.log','w'),start_new_session=True); os.set_blocking(Q['p'].stdout.fileno(),False)
+def cam_say(l):
+    try: Q['p'].stdin.write((l+'\n').encode()); Q['p'].stdin.flush()
+    except (OSError,AttributeError): pass
+def cam_close():
+    """ends the live picture before anything else is drawn; the camera is off afterwards"""
+    p=Q['p']; Q['p']=None; Q['view']=False; Q['img']=None
+    if not p: return
+    if p.stdin and not p.stdin.closed:
+        try: p.stdin.write(b'quit\n'); p.stdin.close()
+        except OSError: pass
+    try: p.wait(3)
+    except subprocess.TimeoutExpired:
+        log('camera program hangs, stopping it'); os.killpg(p.pid,9); p.wait()
+        with open('/sys/bus/platform/devices/ac15000.cci/power/control','w') as f: f.write('auto')
+    p.stdout.close()
+def cam_fail(w): 
+    log('camera:',w); cam_close(); Q.update(view=True,s='error',why=w)
+def cam_read():
+    p=Q['p']
+    try: b=os.read(p.stdout.fileno(),65536)
+    except BlockingIOError: return
+    Q['t']=time.monotonic()
+    if b:
+        *L,Q['buf']=(Q['buf']+b).split(b'\n')
+        for l in L:
+            if not l.startswith(b'{'): continue
+            e=json.loads(l)
+            if e['s']=='live': Q['s']='live'
+            elif e['s']=='shot': Q['light']=e['light']
+        return
+    rc=p.wait(); p.stdout.close(); Q['p']=None; old=Q['s']
+    if old=='saving' and rc==0 and 'light' in Q:                            # live picture ended for the shot: take the full photo
+        import pwd
+        u=pwd.getpwnam('root'); os.makedirs(PIC,exist_ok=True); os.chown(PIC,u.pw_uid,u.pw_gid); Q['file']=PIC+time.strftime('/photo-%Y%m%d-%H%M%S.jpg'); Q['s']='writing'
+        Q['p']=subprocess.Popen(['/usr/local/sbin/flip5-photo',Q['file'],'--light','%.0f'%Q.pop('light'),'--rotate',str((Q['rot']+180*FLIP)%360)],stdout=subprocess.PIPE,stderr=open('/run/flip5-camera.log','w'),start_new_session=True); os.set_blocking(Q['p'].stdout.fileno(),False)
+    elif old=='writing' and rc==0 and os.path.exists(Q['file']):
+        import pwd
+        u=pwd.getpwnam('root'); os.chown(Q['file'],u.pw_uid,u.pw_gid); Q['s']='photo'; Q['img']=None; log('photo',Q['file'])
+    else: cam_fail((rd('/run/flip5-camera.log','').split('\n')[-1] or 'the camera program ended')[:110])
+def inside(b,*q): return all(b[0]<=x<=b[0]+b[2] and b[1]<=y<=b[1]+b[3] for x,y in q)
+def keydev():
+    for p in glob.glob('/sys/class/input/event*'):
+        if 'pwrkey' in rd(p+'/device/name'): return '/dev/input/'+os.path.basename(p)
+def run():
+    if not up(): return
+    try: fcntl.ioctl(os.open('/dev/tty0',os.O_RDWR),0x4B3A,1)          # no console text on this screen
+    except OSError as e: log('console:',e)
+    try: _c=json.load(open('/etc/flip5/cover.json'))
+    except Exception: _c={}
+    off=int(_c.get('off_after',30))
+    bri_hi=max(40,min(600,int(_c.get('brightness',220))))
+    bri_lo=max(20,min(bri_hi,int(_c.get('dim_brightness',80))))
+    s=read(); d=lambda c:page(c,s)
+    if not os.path.exists(OK): cure(d)
+    log('page ready'); lit=True; keys(); w(0x29); bright(bri_hi); level=bri_hi; act=time.monotonic(); t0=act; good=False
+    td=None; fd=None; x=y=0; down=False; st=None; busy=None; bt=0; shown=None; nxt=0; pk=None; woke=0
+    k=keydev() or (time.sleep(2),keydev())[1]
+    if k: pk=os.open(k,os.O_RDONLY|os.O_NONBLOCK); fcntl.ioctl(pk,0x40044590,1)    # a short press is for the screen only
+    def leave():
+        nonlocal woke
+        if V['view'] or Q['view'] or DW['view'] or WF['view'] or QR['view']: woke=time.monotonic()      # a second touch right after closing does nothing
+        vstop(); V['view']=False; DW.update(view=False,p=0); wifi_close(); QR.update(view=False,m=[],pw='')
+        if Q['view'] or Q['p']: cam_close()
+    def wake(): nonlocal lit,level,nxt; fb(lambda c:page(c,read(),busy)); keys(); w(0x29); lit=True; bright(bri_hi); level=bri_hi; nxt=0
+    def dark(): nonlocal lit,shown; rot_off(); fb(lambda c:(c.set_source_rgb(0,0,0),c.paint())); time.sleep(.05); keys(); w(0x28); lit=False; shown=None
+    while 1:
+        now=time.monotonic()
+        if td is None or td.poll() is not None:
+            if fd is not None: os.close(fd); fd=None
+            td=subprocess.Popen(['/usr/local/sbin/flip5-touchd']); time.sleep(2)
+        if fd is None:
+            p=touchdev()
+            if p: fd=os.open(p,os.O_RDONLY|os.O_NONBLOCK); fcntl.ioctl(fd,0x40044590,1)   # taps must not reach the remote desktop
+        if not good and now-t0>300: good=True; count(0); log('counted as a good start')
+        lim=max(off,90) if WF['kb'] or QR['view'] else off
+        if lit and not down and now-act>lim: leave(); dark()
+        elif lit:
+            rot_on(); l=bri_lo if now-act>lim-8 else bri_hi
+            if l!=level: bright(l); level=l
+            if busy or now>=nxt:
+                s=read(); nxt=now+2
+                if busy and (now-bt>40 or s['proxy']==('on' if busy=='Starting…' else 'off')):
+                    if now-bt>40: log('proxy did not change within 40 s')
+                    busy=None
+            if V['view'] and V['s'] in('load','listening','thinking','speaking'):
+                act=now
+                if V['p'] and now-V['t']>{'load':25,'listening':15,'thinking':110,'speaking':60}[V['s']]: log('speech program hangs, stopping it'); os.killpg(V['p'].pid,9)
+            if WF['view']:
+                wifi_poll(now)
+                if WF['join']: act=now
+            if Q['view'] and Q['s'] in('start','saving','writing'):
+                act=now
+                if now-Q['t']>30: cam_fail('no answer for 30 seconds')
+            k=int(time.time()//60)%8; dx,dy=[(0,0),(4,0),(8,0),(8,4),(8,8),(4,8),(0,8),(0,4)][k]; v=('cam',Q['s'],Q['file']) if Q['view'] else ('qr',s['proxy'],len(QR['m']),k) if QR['view'] else ('wifi',wifi_key(),k) if WF['view'] else ('details',repr(rows(s)),DW['p'],k) if DW['view'] else (repr(s),busy,k,time.strftime('%H:%M')) if not V['view'] else (V['s'],V['text'],V['level'],V['ask'],V['note'],V['pos'],newable(V),k)
+            if Q['view'] and Q['s'] in('live','saving','writing'): shown=v          # the live picture draws itself; afterwards its last image stays
+            elif v!=shown: fb((lambda c:camview(c,Q)) if Q['view'] else (lambda c:qrwin(c,s,dx-4,dy-4)) if QR['view'] else (lambda c:wifi(c,s,dx-4,dy-4)) if WF['view'] else (lambda c:devs(c,rows(s),DW['p'],dx-4,dy-4)) if DW['view'] else (lambda c:talk(c,V,dx-4,dy-4)) if V['view'] else (lambda c:page(c,s,busy,dx-4,dy-4))); shown=v
+        reap()
+        r,_,_=select.select([q for q in (fd,pk,WP[0],ROT['p'] and ROT['p'].stdout.fileno(),V['p'] and V['p'].stdout.fileno(),Q['p'] and Q['p'].stdout.fileno()) if q is not None],[],[],(.1 if busy else .5 if WF['view'] else 2) if lit else 2 if OLD else 30 if good else 5)
+        if ROT['p'] and ROT['p'].stdout.fileno() in r and rot_read(not Q['view'] and not down):
+            anim_flip((lambda c:qrwin(c,s,dx-4,dy-4)) if QR['view'] else (lambda c:wifi(c,s,dx-4,dy-4)) if WF['view'] else (lambda c:devs(c,rows(s),DW['p'],dx-4,dy-4)) if DW['view'] else (lambda c:talk(c,V,dx-4,dy-4)) if V['view'] else (lambda c:page(c,s,busy,dx-4,dy-4)))
+        if WP[0] in r: wifi_got(); nxt=0
+        if V['p'] and V['p'].stdout.fileno() in r: vread()
+        if Q['p'] and Q['p'].stdout.fileno() in r: cam_read()
+        if pk in r:
+            b=os.read(pk,24*64)
+            if any(struct.unpack('llHHi',b[i:i+24])[2:]==(1,116,1) for i in range(0,len(b),24)): act=woke=time.monotonic(); leave(); dark() if lit else wake()
+        if fd not in r: continue
+        try: buf=os.read(fd,24*64)
+        except BlockingIOError: continue
+        except OSError: os.close(fd); fd=None; continue
+        for i in range(0,len(buf),24):
+            se,us,t,c_,v=struct.unpack('llHHi',buf[i:i+24])
+            if (t,c_)==(3,0): x=v
+            elif (t,c_)==(3,1): y=v
+            elif (t,c_)==(1,330): new=bool(v); pend=(new!=down); down=new; act=time.monotonic(); \
+                (globals().__setitem__('edge',new) if pend else None)
+            elif t==0 and globals().get('edge') is not None:
+                e=globals().pop('edge'); X,Y=(W*x/4095,H*y/4095+UP) if FLIP else (W*(1-x/4095),H*(1-y/4095))
+                if not e: WF['hit']=None; KT['up']=se+us/1e6
+                if e:
+                    st=(X,Y,lit and time.monotonic()-woke>.7)
+                    if st[2] and WF['kb'] and (kb_bounce(*big((X,Y)),se+us/1e6) or kb_press(*big((X,Y)))): st=None
+                elif st:
+                    X0,Y0,was=st; st=None; bx,by,bw,bh=BTN
+                    P=((X,Y),(X0,Y0))
+                    if not Q['view']: P=tuple(map(big,P))
+                    if not was: pass
+                    elif Q['view']:
+                        if inside(CL,*P): buzz(24,65); leave(); shown=None
+                        elif Q['s']=='live' and inside(CR,*P):
+                            buzz(26,70); Q['rot']=(Q['rot']+90)%360; cam_say('turn %d'%Q['rot'])
+                            with open(CJ,'w') as f: json.dump({'rotate':Q['rot']},f)
+                        elif Q['s']=='live' and all((a-SH[0])**2+(b-SH[1])**2<(SH[2]+22)**2 for a,b in P): Q['s']='saving'; Q['t']=now; cam_say('shoot'); subprocess.Popen(['/usr/local/sbin/flip5-vibrate','45','80'],stderr=subprocess.DEVNULL)
+                        elif Q['s']=='photo' and inside(CR,*P): buzz(30,75); cam_open(); shown=None
+                    elif QR['view']:
+                        if inside((24,586,700,104),*P): buzz(24,65); leave(); shown=None
+                    elif WF['view']:
+                        q=(WF['kb'],wifi_tap(P))
+                        if q[1]=='close': leave()
+                        elif WF['kb']!=q[0]: woke=time.monotonic()
+                    elif DW['view']:
+                        if pages(rows(s))>1 and inside(RB,*P): buzz(26,70); DW['p']=(DW['p']+1)%pages(rows(s)); shown=None
+                        elif inside(LB,*P) or inside(RB,*P): buzz(24,65); leave(); shown=None
+                    elif not V['view'] and inside(GB,*P): buzz(24,65); qr_open(); shown=None; nxt=0; woke=time.monotonic()
+                    elif not V['view'] and inside(WS,*P): wifi_switch(); nxt=0
+                    elif not V['view'] and inside(WB,*P): buzz(24,65); wifi_open(); woke=time.monotonic()
+                    elif not V['view'] and inside(DEV,*P): buzz(24,65); DW.update(view=True,p=0); shown=None; woke=time.monotonic()
+                    elif not V['view'] and inside(CAM,*P): buzz(30,75); cam_open(); shown=None; woke=time.monotonic()
+                    elif V['view']:
+                        if inside(LB,*P): buzz(24,65); leave(); shown=None
+                        elif newable(V) and V['p'] and inside(NEW,*P): buzz(26,70); vsend('new'); V.update(ask='',text='')
+                        elif inside(RB,*P) and V['s'] in VB:
+                            buzz(30,75)
+                            if V['p'] and VB[V['s']][1]: vsend(VB[V['s']][1])
+                            else: vstart()
+                    elif inside(MIC,*P) and os.path.exists(VOICE): buzz(30,75); vstart(); woke=time.monotonic()
+                    elif not busy and now-bt>.6 and inside(BTN,*P):
+                        buzz(32,80)
+                        go={'off':'on','asleep':'wake'}.get(s['proxy'],'off'); busy='Stopping…' if go=='off' else 'Starting…'; bt=time.monotonic(); nxt=0
+                        log('tap: proxy',go); subprocess.Popen(['/usr/local/sbin/flip5-router','wake'] if go=='wake' else ['/usr/local/sbin/flip5-router','proxy',go],stdout=subprocess.DEVNULL)
+                if e and not lit: wake(); woke=time.monotonic()
+def main(a):
+    x=a[0] if a else 'status'
+    if x=='preview' and len(a)==2:
+        s=cairo.ImageSurface(cairo.FORMAT_RGB24,W,H); cpu(); net(); time.sleep(1); exitip(proxy() in('on','asleep'),True); page(cairo.Context(s),read()); s.write_to_png(a[1]); return
+    if os.geteuid(): sys.exit('Please run it with sudo.')
+    if x=='run': run()
+    elif x=='on': count(0); subprocess.run(['systemctl','enable','--now','flip5-cover'])
+    elif x=='off':
+        subprocess.run(['systemctl','disable','--now','flip5-cover'])
+        if os.path.exists(DBG): keys(); w(0x28)
+    elif x=='reset': count(0)
+    elif x=='size' and len(a)==2:
+        if not a[1].isdigit() or not 60<=int(a[1])<=100: sys.exit('60 to 100, please.')
+        k=conf(); k['size']=int(a[1]); os.makedirs('/etc/flip5',exist_ok=True)
+        with open('/etc/flip5/cover.json','w') as f: json.dump(k,f)
+        subprocess.run(['systemctl','try-restart','flip5-cover']); print('page size',a[1],'%')
+    elif x=='flip':
+        k=conf(); k['flip']=not k.get('flip'); os.makedirs('/etc/flip5',exist_ok=True)
+        with open('/etc/flip5/cover.json','w') as f: json.dump(k,f)
+        subprocess.run(['systemctl','try-restart','flip5-cover']); print('upside down' if k['flip'] else 'normal way up')
+    elif x=='status': print('page:',subprocess.run(['systemctl','is-active','flip5-cover'],capture_output=True,text=True).stdout.strip(),' at boot:',subprocess.run(['systemctl','is-enabled','flip5-cover'],capture_output=True,text=True).stdout.strip(),' bad starts:',count(),' now:',read())
+    else: print(__doc__)
+main(sys.argv[1:])

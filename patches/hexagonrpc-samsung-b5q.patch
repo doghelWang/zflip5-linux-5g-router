@@ -1,0 +1,295 @@
+--- a/hexagonrpcd/apps_std.c
++++ b/hexagonrpcd/apps_std.c
+@@ -20,6 +20,7 @@
+  */
+ 
+ #include <errno.h>
++#include <fcntl.h>
+ #include <libhexagonrpc/error.h>
+ #include <stdio.h>
+ #include <stdint.h>
+@@ -150,6 +151,45 @@
+ 	return 0;
+ }
+ 
++static char write_root[400];
++struct hexagonfs_fd *mapped_wrap(int rfd);
++int mapped_rawfd(struct hexagonfs_fd *fd);
++int hexagonfs_adopt(struct hexagonfs_fd **fds, struct hexagonfs_fd *fd);
++void apps_std_set_write_root(const char *root) { snprintf(write_root, sizeof(write_root), "%s/sensors/registry/", root); }
++/* maps a DSP path to the private registry copy; -1 for everything else */
++static int real_path(const char *p, char *out, size_t n)
++{
++	static const char *const pre[] = { "/mnt/vendor/persist/sensors/registry/", "/persist/sensors/registry/" };
++	const char *r = NULL; size_t i;
++	for (i = 0; i < 2; i++) if (!strncmp(p, pre[i], strlen(pre[i]))) r = p + strlen(pre[i]);
++	if (!r) return -1;
++	if (!strncmp(r, "registry/", 9)) { if (!strncmp(r + 9, "../", 3)) r += 12; }
++	if (strstr(r, "..") || !*r) return -1;
++	return snprintf(out, n, "%s%s", write_root, r) >= (int) n ? -1 : 0;
++}
++#define STR_OK(b) ((b).s && ((const char *) (b).p)[(b).s - 1] == 0)
++static uint32_t apps_std_fwrite(void *data, const struct fastrpc_io_buffer *in, struct fastrpc_io_buffer *out)
++{
++	struct apps_std_ctx *ctx = data; const uint32_t *a = in[0].p; uint32_t *o = out[0].p; ssize_t r; int raw;
++	if (a[0] >= HEXAGONFS_MAX_FD || (raw = mapped_rawfd(ctx->fds[a[0]])) < 0) return AEE_EBADPARM;
++	r = write(raw, in[1].p, in[1].s);
++	if (r < 0) { perror("write"); return AEE_EFAILED; }
++	o[0] = r; o[1] = 0; return 0;
++}
++static uint32_t apps_std_fsync(void *data, const struct fastrpc_io_buffer *in, struct fastrpc_io_buffer *out) { return 0; }
++static uint32_t apps_std_fremove(void *data, const struct fastrpc_io_buffer *in, struct fastrpc_io_buffer *out)
++{
++	char p[512];
++	if (!STR_OK(in[1]) || real_path(in[1].p, p, sizeof(p))) return AEE_EBADPARM;
++	return unlink(p) ? AEE_EFAILED : 0;
++}
++static uint32_t apps_std_frename(void *data, const struct fastrpc_io_buffer *in, struct fastrpc_io_buffer *out)
++{
++	char a[512], b[512];
++	if (!STR_OK(in[1]) || !STR_OK(in[2]) || real_path(in[1].p, a, sizeof(a)) || real_path(in[2].p, b, sizeof(b))) return AEE_EBADPARM;
++	return rename(a, b) ? AEE_EFAILED : 0;
++}
++
+ static uint32_t apps_std_fopen_with_env(void *data,
+ 					const struct fastrpc_io_buffer *inbufs,
+ 					struct fastrpc_io_buffer *outbufs)
+@@ -167,8 +207,13 @@
+ 
+ 	rw_mode = ((const char *) inbufs[4].p)[0];
+ 	if (rw_mode == 'w' || rw_mode == 'a') {
+-		fprintf(stderr, "Tried to open %s for writing\n",
+-				(const char *) inbufs[3].p);
++		char rp[512]; int rfd; struct hexagonfs_fd *w;
++		if (!real_path(inbufs[3].p, rp, sizeof(rp))
++		 && (rfd = open(rp, O_RDWR | O_CREAT | (rw_mode == 'w' ? O_TRUNC : O_APPEND), 0644)) >= 0) {
++			w = mapped_wrap(rfd); fd = w ? hexagonfs_adopt(ctx->fds, w) : -1;
++			if (fd >= 0) { *out = fd; return 0; }
++		}
++		fprintf(stderr, "Refused to open %s for writing\n", (const char *) inbufs[3].p);
+ 		return AEE_EUNSUPPORTED;
+ 	}
+ 
+@@ -420,7 +465,7 @@
+ 		.def = &apps_std_fread_def,
+ 		.impl = apps_std_fread,
+ 	},
+-	{ .def = NULL, .impl = NULL, },
++	{ .def = &apps_std_fwrite_def, .impl = apps_std_fwrite, },
+ 	{ .def = NULL, .impl = NULL, },
+ 	{ .def = NULL, .impl = NULL, },
+ 	{ .def = NULL, .impl = NULL, },
+@@ -444,8 +489,8 @@
+ 	{ .def = NULL, .impl = NULL, },
+ 	{ .def = NULL, .impl = NULL, },
+ 	{ .def = NULL, .impl = NULL, },
+-	{ .def = NULL, .impl = NULL, },
+-	{ .def = NULL, .impl = NULL, },
++	{ .def = &apps_std_fsync_def, .impl = apps_std_fsync, },
++	{ .def = &apps_std_fremove_def, .impl = apps_std_fremove, },
+ 	{ .def = NULL, .impl = NULL, },
+ 	{
+ 		.def = &apps_std_opendir_def,
+@@ -465,10 +510,12 @@
+ 		.def = &apps_std_stat_def,
+ 		.impl = apps_std_stat,
+ 	},
++	{ .def = NULL, .impl = NULL, },
++	{ .def = &apps_std_frename_def, .impl = apps_std_frename, },
+ };
+ 
+ const struct fastrpc_interface apps_std_interface = {
+ 	.name = "apps_std",
+-	.n_procs = 32,
++	.n_procs = 34,
+ 	.procs = apps_std_procs,
+ };
+--- a/hexagonrpcd/hexagonfs.c
++++ b/hexagonrpcd/hexagonfs.c
+@@ -277,3 +277,8 @@
+ 
+ 	return fd->ops->stat(fd, stats);
+ }
++
++int hexagonfs_adopt(struct hexagonfs_fd **fds, struct hexagonfs_fd *fd)
++{
++	return allocate_file_number(fds, fd);
++}
+--- a/hexagonrpcd/hexagonfs_mapped.c
++++ b/hexagonrpcd/hexagonfs_mapped.c
+@@ -351,3 +351,17 @@
+ 	.seek = mapped_seek,
+ 	.stat = mapped_sysfs_stat,
+ };
++
++/* wrap an already opened real file */
++struct hexagonfs_fd *mapped_wrap(int rfd)
++{
++	struct hexagonfs_fd *fd = calloc(1, sizeof(*fd));
++	struct mapped_ctx *ctx = calloc(1, sizeof(*ctx));
++	if (!fd || !ctx) { free(fd); free(ctx); return NULL; }
++	ctx->fd = rfd; fd->ops = &hexagonfs_mapped_ops; fd->data = ctx;
++	return fd;
++}
++int mapped_rawfd(struct hexagonfs_fd *fd)
++{
++	return fd && fd->ops == &hexagonfs_mapped_ops ? ((struct mapped_ctx *) fd->data)->fd : -1;
++}
+--- a/hexagonrpcd/interface/apps_std.c
++++ b/hexagonrpcd/interface/apps_std.c
+@@ -182,3 +182,23 @@
+ 	.n_inner_types = 0,
+ 	.inner_types = NULL,
+ };
++static struct hrpc_arg_def_interp4 apps_std_fwrite_args[] = {
++	{ HRPC_ARG_WORD, sizeof(uint32_t) },
++	{ HRPC_ARG_BLOB_SEQ, sizeof(char) },
++	{ HRPC_ARG_OUT_BLOB, sizeof(uint32_t) },
++	{ HRPC_ARG_OUT_BLOB, sizeof(uint32_t) },
++};
++const struct hrpc_method_def_interp4 apps_std_fwrite_def = { .msg_id = 5, .n_args = HRPC_ARRAY_SIZE(apps_std_fwrite_args), .args = apps_std_fwrite_args };
++static struct hrpc_arg_def_interp4 apps_std_fsync_args[] = {
++	{ HRPC_ARG_WORD, sizeof(uint32_t) },
++};
++const struct hrpc_method_def_interp4 apps_std_fsync_def = { .msg_id = 23, .n_args = HRPC_ARRAY_SIZE(apps_std_fsync_args), .args = apps_std_fsync_args };
++static struct hrpc_arg_def_interp4 apps_std_fremove_args[] = {
++	{ HRPC_ARG_BLOB_SEQ, sizeof(char) },
++};
++const struct hrpc_method_def_interp4 apps_std_fremove_def = { .msg_id = 24, .n_args = HRPC_ARRAY_SIZE(apps_std_fremove_args), .args = apps_std_fremove_args };
++static struct hrpc_arg_def_interp4 apps_std_frename_args[] = {
++	{ HRPC_ARG_BLOB_SEQ, sizeof(char) },
++	{ HRPC_ARG_BLOB_SEQ, sizeof(char) },
++};
++const struct hrpc_method_def_interp4 apps_std_frename_def = { .msg_id = 33, .n_args = HRPC_ARRAY_SIZE(apps_std_frename_args), .args = apps_std_frename_args };
+--- a/hexagonrpcd/interface/apps_std.h
++++ b/hexagonrpcd/interface/apps_std.h
+@@ -35,5 +35,10 @@
+ extern struct hrpc_method_def_interp4 apps_std_readdir_def;
+ extern struct hrpc_method_def_interp4 apps_std_mkdir_def;
+ extern struct hrpc_method_def_interp4 apps_std_stat_def;
++extern struct hrpc_method_def_interp4 apps_std_fwrite_def;
++extern struct hrpc_method_def_interp4 apps_std_fsync_def;
++extern struct hrpc_method_def_interp4 apps_std_fremove_def;
++extern struct hrpc_method_def_interp4 apps_std_frename_def;
++
+ 
+ #endif /* INTERFACE_APPS_STD_H */
+--- a/hexagonrpcd/listener.c
++++ b/hexagonrpcd/listener.c
+@@ -425,7 +425,7 @@
+ 				  struct fastrpc_io_buffer **decoded)
+ {
+ 	struct fastrpc_decoder_context *ctx;
+-	char inbufs[256];
++	static _Thread_local char inbufs[65536];
+ 	char *outbufs = NULL;
+ 	uint32_t inbufs_len;
+ 	uint32_t outbufs_len;
+@@ -447,7 +447,7 @@
+ 				  *rctx, result,
+ 				  outbufs_len, outbufs,
+ 				  rctx, handle, sc,
+-				  &inbufs_len, 256, inbufs);
++				  &inbufs_len, sizeof(inbufs), inbufs);
+ 	if (ret) {
+ 		if (ret == -1)
+ 			perror("Could not fetch next FastRPC message");
+@@ -457,8 +457,8 @@
+ 		goto err_free_outbufs;
+ 	}
+ 
+-	if (inbufs_len > 256) {
+-		fprintf(stderr, "Large (>256B) input buffers aren't implemented\n");
++	if (inbufs_len > sizeof(inbufs)) {
++		fprintf(stderr, "Large (>64K) input buffers aren't implemented\n");
+ 		ret = -1;
+ 		goto err_free_outbufs;
+ 	}
+--- a/hexagonrpcd/meson.build
++++ b/hexagonrpcd/meson.build
+@@ -13,6 +13,7 @@
+   'listener.c',
+   'localctl.c',
+   'rpcd.c',
++  'sns_registry.c',
+   'rpcd_builder.c',
+   c_args : cflags,
+   include_directories : include,
+--- a/hexagonrpcd/rpcd.c
++++ b/hexagonrpcd/rpcd.c
+@@ -43,6 +43,8 @@
+ #include "listener.h"
+ #include "localctl.h"
+ #include "rpcd_builder.h"
++#include "sns_registry.h"
++void apps_std_set_write_root(const char *root);
+ 
+ static int register_fastrpc_listener(int fd)
+ {
+@@ -192,7 +194,7 @@
+ {
+ 	struct fastrpc_interface **ifaces;
+ 	struct hexagonfs_dirent *root_dir;
+-	size_t n_ifaces = 3;
++	size_t n_ifaces = 4;
+ 	int ret;
+ 
+ 	ifaces = malloc(sizeof(struct fastrpc_interface) * n_ifaces);
+@@ -211,6 +213,8 @@
+ 	// Dynamic interfaces with no hardcoded handle
+ 	ifaces[1] = fastrpc_apps_std_init(root_dir);
+ 	ifaces[2] = fastrpc_apps_mem_init(fd);
++	ifaces[3] = sns_registry_init(device_dir);
++	apps_std_set_write_root(device_dir);
+ 
+ 	ret = register_fastrpc_listener(fd);
+ 	if (ret)
+--- a/hexagonrpcd/sns_registry.c
++++ b/hexagonrpcd/sns_registry.c
+@@ -0,0 +1,41 @@
++/* "sns_registry" interface: the sensor DSP reads Android properties through it (added for Samsung b5q).
++ * Values come from <root>/android_props, lines "name=value"; unknown names give an empty value. */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <libhexagonrpc/hexagonrpc.h>
++#include "iobuffer.h"
++#include "listener.h"
++#include "sns_registry.h"
++static char props_path[512];
++static struct hrpc_arg_def_interp4 get_property_args[] = {
++	{ HRPC_ARG_BLOB_SEQ, sizeof(char) },
++	{ HRPC_ARG_OUT_BLOB_SEQ, sizeof(char) },
++};
++static const struct hrpc_method_def_interp4 get_property_def = {
++	.msg_id = 0, .n_args = HRPC_ARRAY_SIZE(get_property_args), .args = get_property_args,
++};
++static uint32_t get_property(void *data, const struct fastrpc_io_buffer *in, struct fastrpc_io_buffer *out)
++{
++	const char *name = in[1].p;
++	char line[256], *v = ""; FILE *f; size_t n;
++	if (in[1].s == 0 || name[in[1].s - 1] != 0 || out[0].s == 0)
++		return 14;
++	memset(out[0].p, 0, out[0].s);
++	f = fopen(props_path, "r");
++	while (f && fgets(line, sizeof(line), f)) {
++		line[strcspn(line, "\n")] = 0; n = strlen(name);
++		if (!strncmp(line, name, n) && line[n] == '=') { v = line + n + 1; break; }
++	}
++	if (strlen(v) < out[0].s) strcpy(out[0].p, v);
++	fprintf(stderr, "property %s = '%s'\n", name, (char *) out[0].p);
++	if (f) fclose(f);
++	return 0;
++}
++static const struct fastrpc_function_impl procs[] = { { .def = &get_property_def, .impl = get_property } };
++static struct fastrpc_interface iface = { .name = "sns_registry", .n_procs = 1, .procs = procs };
++struct fastrpc_interface *sns_registry_init(const char *root)
++{
++	snprintf(props_path, sizeof(props_path), "%s/android_props", root);
++	return &iface;
++}
+--- a/hexagonrpcd/sns_registry.h
++++ b/hexagonrpcd/sns_registry.h
+@@ -0,0 +1,2 @@
++#pragma once
++struct fastrpc_interface *sns_registry_init(const char *root);

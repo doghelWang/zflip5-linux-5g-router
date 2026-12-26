@@ -1,0 +1,11 @@
+#!/usr/bin/python3
+"""flip5-vibrate [MILLISECONDS] [STRENGTH 1-100] : buzz (default 80 ms at 60)"""
+import fcntl,glob,os,struct,sys,time
+if '-h' in sys.argv: sys.exit(__doc__)
+ms=min(10000,int(sys.argv[1]) if len(sys.argv)>1 else 80); s=min(100,max(1,int(sys.argv[2]) if len(sys.argv)>2 else 60))
+p=[x for x in glob.glob('/sys/class/input/event*') if open(x+'/device/name').read().strip()=='Flip 5 vibration']
+if not p: sys.exit('vibration driver is not loaded')
+fd=os.open('/dev/input/'+os.path.basename(p[0]),os.O_RDWR)
+e=bytearray(struct.pack('HhHHHHHxxHH',0x50,-1,0,0,0,ms,0,int(65535*s/100),0)); e+=bytes(48-len(e))
+fcntl.ioctl(fd,0x40304580,e); i=struct.unpack_from('h',e,2)[0]
+os.write(fd,struct.pack('llHHi',0,0,0x15,i,1)); time.sleep(ms/1000+.05)

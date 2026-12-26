@@ -1,0 +1,5 @@
+[Unit]
+Description=Flip 5 extras started well
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/flip5-hw stable

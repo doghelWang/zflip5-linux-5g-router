@@ -1,0 +1,75 @@
+# Galaxy Z Flip 5 as a Linux 5G router
+
+[中文说明](README.zh-CN.md)
+
+Turns a Samsung Galaxy Z Flip 5 (Snapdragon 8 Gen 2, board `b5q`) from Android into a small always-on Linux server that shares its SIM card's 5G internet. A phone with a broken inner screen is enough: everything is operated on the **outer screen** or over SSH.
+
+![Main page, Wi-Fi list, keyboard and QR code on the outer screen](docs/images/outer-screen.png)
+
+*Drawn by the real program, with made-up names.*
+
+## What works
+
+| | |
+|---|---|
+| **5G / 4G data** | Modem under mainline Linux 7.3, reconnects by itself; ready about 14 s after a start |
+| **Hotspot** | Wi-Fi 4 on 2.4 GHz, guests are kept apart from your home network, sleeps when nobody uses it |
+| **Home Wi-Fi at the same time** | 2.4 and 5 GHz (1200 Mbit/s link, about 500 Mbit/s copied), joins in 1–2 s |
+| **Outer screen** | Speeds, devices, battery, heat, hotspot switch, Wi-Fi list with keyboard, QR code for guests, turns with the phone |
+| **Always on** | Battery kept at 72–75 %, heat limits, freeze guard, rescue system, restarts by itself |
+| **Power** | About 1 W with the screen dark and the hotspot on, about 6 h on battery in mixed use |
+| **Extras** | Graphics chip, sound, vibration, torch, sensors, ultrawide camera |
+
+Not working: inner screen (not tried here), main and front camera, fingerprint reader, phone calls.
+
+## Before you start
+
+> **This deletes Android and everything on the phone.** It needs an unlocked bootloader, which ends the warranty and switches Samsung Knox off for good. A mistake can make the phone unusable.
+
+- It was made for and tested on **one** phone (SM-F731x). Partition numbers can differ on others. Check them, see [docs/safety.md](docs/safety.md).
+- It is a careful record of a working system, not a one-click installer. The kernel modules, start image and Wi-Fi file were rebuilt from this repository and compared with the running phone; the whole installation was **not** repeated from zero.
+- Charging, heat and radio use rules differ by country. The Wi-Fi country is set to `CN`; change it in `flip5-netd` and `flip5-router` if you are elsewhere.
+
+## How to install
+
+1. [Safety and backups](docs/safety.md): read this first
+2. [Installation](docs/install.md): start image, rescue system, Ubuntu, modules
+3. [Firmware](docs/firmware.md): which files to take from your own phone
+
+## Using it
+
+```
+flip5-router status            hotspot name, password, devices
+flip5-router name NAME         change the name      (password PW, idle MIN, proxy on|off)
+wifi-list                      networks nearby
+wifi-add NAME                  join one (asks for the password)
+flip5-5g status                mobile network and signal
+flip5-power status             battery saver
+flip5-cover size 85            page size on the outer screen in percent
+```
+
+If no known Wi-Fi is in reach, the phone opens the network `Flip5-Setup` with a small page to choose one (`wifi-hotspot-password` shows its password). A computer on the USB cable always reaches it at `172.16.42.1`.
+
+## How it works
+
+- [The modem](docs/modem.md): why it stayed offline under Linux, and the fix
+- [The router](docs/router.md): sharing 5G without NAT in the kernel
+- [5 GHz Wi-Fi](docs/wifi-5ghz.md): the wrong board file
+- [Screen, power and other findings](docs/hardware.md)
+
+## Folders
+
+| | |
+|---|---|
+| `boot/` | start image: init, device tree fixes, USB switch |
+| `kernel/` | extra modules and `build.sh` |
+| `rootfs/` | programs and services for Ubuntu |
+| `rescue/` | small rescue system |
+| `tools/` | Wi-Fi board file, Ubuntu setup |
+| `docs/` | instructions and findings |
+
+## License
+
+MIT, except the kernel parts and a few files based on GPL work: see [THIRD_PARTY.md](THIRD_PARTY.md). Big thanks to [Jerry-zirui](https://github.com/Jerry-zirui/postmarketOS_on_zflip5) for the mainline port this is built on.
+
+Not connected with Samsung or Qualcomm. No warranty: you do this at your own risk.

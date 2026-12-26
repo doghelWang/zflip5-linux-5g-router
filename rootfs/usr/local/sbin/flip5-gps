@@ -1,0 +1,40 @@
+#!/usr/bin/python3
+"""GPS through the modem. usage: flip5-gps [seconds] [--position]   (position is only printed when asked)"""
+import socket,struct,subprocess,sys,time,re
+T=next((int(a) for a in sys.argv[1:] if a.isdigit()),60); show='--position' in sys.argv
+p=next(l.split() for l in subprocess.run(['qrtr-lookup'],capture_output=True,text=True).stdout.splitlines() if l.split()[:1]==['16'])
+s=socket.socket(42,socket.SOCK_DGRAM); peer=(int(p[3]),int(p[4])); n=0
+tlv=lambda t,d: struct.pack('<BH',t,len(d))+d
+def rx(until):
+    while time.time()<until:
+        s.settimeout(max(.01,until-time.time()))
+        try: b=s.recv(65536)
+        except TimeoutError: return
+        k,x,m,l=struct.unpack('<BHHH',b[:7]); i=7; d={}
+        while i+3<=len(b): t,z=struct.unpack('<BH',b[i:i+3]); d[t]=b[i+3:i+3+z]; i+=3+z
+        yield k,x,m,d
+def req(m,b=b''):
+    global n; n+=1; s.sendto(struct.pack('<BHHH',0,n,m,len(b))+b,peer)
+    for k,x,mm,d in rx(time.time()+5):
+        if k==2 and x==n: e=struct.unpack('<HH',d[2]); return 'ok' if e[0]==0 else 'error %d'%e[1]
+    return 'no answer'
+U=lambda v: struct.pack('<I',v)
+print('events',req(0x21,tlv(1,struct.pack('<Q',7))+tlv(0x11,U(1))+tlv(0x12,b'\x01')),'| lock off',req(0x3a,tlv(1,U(1))),'| time',req(0x38,tlv(1,struct.pack('<Q',int(time.time()*1000)))+tlv(2,U(1000))),'| start',req(0x22,tlv(1,b'\x01')+tlv(0x10,U(1))+tlv(0x11,U(1))+tlv(0x12,U(1))+tlv(0x13,U(1000))),flush=True)
+sys_={}; best=0; fix=False; msgs=0; t0=time.time(); last=''
+try:
+    for k,x,m,d in rx(t0+T):
+        if k!=4: continue
+        msgs+=1
+        for v in d.values():
+            for g in re.findall(rb'\$(G[A-Z]|BD|QZ)GSV,\d+,\d+,(\d+)((?:,[^,*]*)*)',v):
+                f=g[2].decode().split(',')[1:]; snr=[int(f[i+3]) for i in range(0,len(f)-3,4) if f[i+3].isdigit()]
+                sys_[g[0].decode()]=int(g[1]); 
+                if snr: best=max(best,max(snr))
+            for g in re.findall(rb'\$G[A-Z]GGA,[^,]*,([^,]*),([NS]?),([^,]*),([EW]?),([0-9]),(\d*)',v):
+                if g[4]!=b'0':
+                    if not fix: print('POSITION FIX after %d s with %s satellites'%(time.time()-t0,g[5].decode()),flush=True)
+                    fix=True; last=b' '.join(g[:4]).decode()
+        if fix and time.time()-t0>10 and not show: break
+finally: print('stop',req(0x23,tlv(1,b'\x01')))
+print('messages',msgs,'| satellites in view',sys_ or 'none','| best signal',best,'dB | fix',fix); 
+if show and last: print('position',last)

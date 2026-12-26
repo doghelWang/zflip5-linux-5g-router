@@ -1,0 +1,16 @@
+#!/bin/bash
+# Ultrawide camera of the Flip 5. usage: flip5-camera start|status|reset     (photo: flip5-photo FILE.jpg)
+# Starts on demand (Camera button or by hand), never at start-up. A restart of the phone unloads it.
+# Safety: if the phone went down while it was starting, it stays off until "flip5-camera reset".
+F=/var/lib/flip5/camera-trying; ready() { grep -q ^qcom_camss /proc/modules && media-ctl -d /dev/media0 -p 2>/dev/null | grep -q imx258; }
+case "$1" in
+start)
+  ready && { echo "camera: ready"; exit 0; }
+  [ -e $F ] && { echo "camera kept off: the last start did not finish. run: flip5-camera reset"; exit 1; }
+  touch $F; sync; /usr/local/lib/flip5/camera/load1.sh && /usr/local/lib/flip5/camera/load2.sh >/dev/null
+  for i in $(seq 40); do ready && break; sleep .2; done
+  if ready; then rm -f $F; sync; echo "camera: ready"; else echo "camera did not start"; exit 1; fi ;;
+status) ready && echo "camera: ready" || echo "camera: not started" ;;
+reset) rm -f $F ;;
+*) sed -n 2,4p "$0" ;;
+esac

@@ -1,0 +1,123 @@
+#!/usr/bin/python3
+"""flip5-5g run | status : keep mobile data connected.
+The mobile link gets a low-priority default route, so home Wi-Fi stays first and
+programs that ask for the mobile interface (sing-box) use 5G.
+APN: automatic by operator, or put one in /etc/flip5/apn."""
+import json,os,subprocess,sys,time
+RUN='/run/flip5-5g.json'; METRIC='700'
+APN={**dict.fromkeys(('46000','46002','46004','46007','46008','46013'),'cmnet'),**dict.fromkeys(('46001','46006','46009'),'3gnet'),
+     **dict.fromkeys(('46003','46005','46011','46012'),'ctnet'),'46015':'cbnet'}
+def sh(*a,t=60):
+    try: r=subprocess.run(a,capture_output=True,text=True,timeout=t); return r.returncode,(r.stdout+r.stderr).strip()
+    except subprocess.TimeoutExpired: return 1,'timeout'
+def kv(*a):
+    c,o=sh(*a); d={}
+    for l in o.splitlines():
+        if ':' in l: k,v=l.split(':',1); d[k.strip()]=v.strip()
+    return d if not c else {}
+def modem(): return kv('mmcli','-m','any','-K')
+def lst(d,k): return [v for a,v in sorted(d.items()) if a.startswith(k+'.value[')]
+def bearer(m):
+    for p in lst(m,'modem.generic.bearers'):
+        b=kv('mmcli','-b',p.rsplit('/',1)[1],'-K')
+        if b.get('bearer.status.connected')=='yes' and b.get('bearer.status.interface','--')!='--': return b
+def apn(m):
+    try: return open('/etc/flip5/apn').read().strip()
+    except OSError: pass
+    code=m.get('modem.3gpp.operator-code','')
+    if code in('','--'):
+        s=m.get('modem.generic.sim','/').rsplit('/',1)[1]; code=kv('mmcli','-i',s,'-K').get('sim.properties.operator-code','')
+    return APN.get(code[:5],'ctnet')
+def setup(b):
+    i=b['bearer.status.interface']; mtu=b.get('bearer.ipv4-config.mtu','1500'); mtu=mtu if mtu.isdigit() else '1500'
+    sh('ip','link','set','rmnet_ipa0','mtu','1504'); sh('ip','link','set',i,'up')
+    if sh('ip','link','set',i,'mtu',mtu)[0]: print('kept default packet size',flush=True)
+    sh('ip','addr','flush','dev',i,'scope','global')
+    a=b.get('bearer.ipv4-config.address','--')
+    if a!='--': sh('ip','addr','add',a+'/32','dev',i); sh('ip','route','replace','default','dev',i,'metric',METRIC,'src',a)
+    a6=b.get('bearer.ipv6-config.address','--')
+    if a6!='--':
+        sh('sysctl','-qw','net.ipv6.conf.%s.accept_ra=0'%i); sh('ip','-6','addr','add',a6+'/64','dev',i,'nodad'); sh('ip','-6','route','replace','default','dev',i,'metric',METRIC)
+    dns=[x for x in lst(b,'bearer.ipv4-config.dns')]
+    shield(i)
+    json.dump({'interface':i,'ipv4':a,'ipv6':a6,'dns':dns,'since':time.strftime('%F %T')},open(RUN+'.t','w')); os.replace(RUN+'.t',RUN)
+    sh('chronyc','online'); sh('chronyc','burst','4/4'); subprocess.Popen('sleep 12; chronyc makestep',shell=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    print('5G up on',i,flush=True); return i,a
+def rproc():
+    for n in __import__('glob').glob('/sys/class/remoteproc/*/name'):
+        if open(n).read().strip()=='modem': return open(n[:-4]+'state').read().strip()
+    return None
+def crashed():
+    # a crashed modem cannot be restarted in place on this phone: restart the phone, at most 3 times a day
+    F='/var/lib/flip5-modem/reboots'
+    try: t=[float(x) for x in open(F).read().split()]
+    except (OSError,ValueError): t=[]
+    now=time.time(); t=[x for x in t if abs(now-x)<86400]
+    if len(t)>=3: print('modem crashed again; already restarted 3 times today, leaving it off',flush=True); time.sleep(1800); return
+    print('MODEM CRASHED, restarting the phone',flush=True); open(F,'w').write(' '.join(map(str,t+[now]))); os.sync(); time.sleep(3); sh('systemctl','reboot')
+    time.sleep(300)
+def shield(i):
+    # nobody on the mobile network may open a connection to the phone (this kernel has no iptables)
+    sh('tc','qdisc','del','dev',i,'clsact'); r=[sh('tc','qdisc','add','dev',i,'clsact')]
+    f=('tc','filter','add','dev',i,'ingress')
+    r.append(sh(*f,'prio','1','protocol','ip','flower','ip_proto','tcp','tcp_flags','0x02/0x12','action','drop'))
+    for n,p in enumerate(('22','67','5353','21116','21117','21118','21119','7890')): r.append(sh(*f,'prio',str(10+n),'protocol','ip','flower','ip_proto','udp','dst_port',p,'action','drop'))
+    bad=[o for c,o in r if c]; print('mobile shield','on' if not bad else 'PROBLEM '+bad[0][:150],flush=True)
+def dnsfix():
+    # without home Wi-Fi the phone itself must ask a public name server
+    if 'default' in sh('ip','-4','route','show','default','dev','wlan0')[1]: return
+    try:
+        if 'nameserver 223.5.5.5' in open('/etc/resolv.conf').read(): return
+    except OSError: pass
+    open('/etc/resolv.conf','w').write('# flip5-5g: mobile only\nnameserver 223.5.5.5\nnameserver 119.29.29.29\n'); sh('chronyc','refresh'); sh('chronyc','online'); sh('chronyc','burst','4/4')
+    subprocess.Popen('sleep 12; chronyc makestep',shell=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); print('using public DNS',flush=True)
+def ok(i,a):
+    c,o=sh('ip','-4','-br','addr','show',i); return not c and (a=='--' or a in o)
+def connect(name):
+    # Shortly after power-up the modem loses the first request and repeats it only after 16 s (timer T3580); a new request is refused meanwhile.
+    # Switching the radio off and on clears that in about 2 s (measured 26 Dec 2026).
+    a=('mmcli','-m','any','--simple-connect=apn=%s,ip-type=ipv4'%name); mm=lambda *x: sh('mmcli','-m','any',*x,t=15)
+    for n in range(6 if time.monotonic()<120 else 0):
+        t=time.monotonic(); p=subprocess.Popen(a,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+        try: o,_=p.communicate(timeout=1.3)
+        except subprocess.TimeoutExpired:
+            mm('--simple-disconnect')
+            try: p.communicate(timeout=3)
+            except subprocess.TimeoutExpired: p.kill(); p.communicate()
+            mm('-d'); mm('--set-power-state-low'); time.sleep(.5); mm('--set-power-state-on'); mm('-e')
+            for _ in range(40):
+                if modem().get('modem.generic.state')=='registered': break
+                time.sleep(.2)
+            print('try %d: no answer, radio renewed (%.1f s)'%(n+1,time.monotonic()-t),flush=True); continue
+        return p.returncode,o.strip()
+    return sh(*a,t=120)
+def run():
+    cur=None; fails=0; heal=-1000; bad=0; seen=False; gone=0
+    while 1:
+        rs=rproc(); seen=seen or rs=='running'; gone=gone+1 if seen and rs!='running' else 0
+        if rs=='crashed' or gone>=3: crashed()
+        m=modem(); st=m.get('modem.generic.state','none')
+        if st=='connected':
+            b=bearer(m)
+            if b:
+                k=(b['bearer.status.interface'],b.get('bearer.ipv4-config.address','--'))
+                if k!=cur or not ok(*k): cur=setup(b)
+                dnsfix(); c,_=sh('ping','-c1','-W4','-I',k[0],'223.5.5.5',t=8); fails=0 if not c else fails+1
+                if fails>=6: print('no replies over 5G, reconnecting',flush=True); sh('mmcli','-m','any','--simple-disconnect'); cur=None; fails=0
+        elif st in('disabled','enabled','registered','searching'):
+            cur=None
+            if os.path.exists(RUN): os.remove(RUN)
+            t=time.monotonic(); c,o=connect(apn(m)); print('asked for %.1f s;'%(time.monotonic()-t),'connect:',o.splitlines()[-1][:160] if o else c,flush=True)
+            if not c: continue
+        elif st in('failed','none','unknown','locked'):
+            cur=None; bad+=1 if time.monotonic()>=120 else .04     # same patience in seconds during the quick checks
+            if os.path.exists(RUN): os.remove(RUN)
+            if bad>=4 and time.monotonic()-heal>90:
+                print('modem state "%s", repairing'%st,flush=True); sh('flip5-modem','radio',t=120); sh('systemctl','restart','ModemManager'); heal=time.monotonic(); bad=0
+        if st not in('failed','none','unknown','locked'): bad=0
+        time.sleep((60 if os.path.exists('/run/flip5-saver') else 20) if cur else .3 if time.monotonic()<120 else 8)     # quick checks only during the start
+def status():
+    m=modem(); print('modem state :',m.get('modem.generic.state','not available')); print('network     :',m.get('modem.3gpp.operator-name','-'),'/',', '.join(lst(m,'modem.generic.access-technologies')) or '-'); print('signal      :',m.get('modem.generic.signal-quality.value','-')+'%')
+    try: d=json.load(open(RUN)); print('data        : on, interface',d['interface'],'since',d['since'])
+    except OSError: print('data        : off')
+if __name__=='__main__': run() if sys.argv[1:]==['run'] else status()

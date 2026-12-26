@@ -1,0 +1,6 @@
+[Unit]
+Description=Count low power as good after 7 minutes
+[Timer]
+OnBootSec=7min
+[Install]
+WantedBy=timers.target

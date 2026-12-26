@@ -1,0 +1,12 @@
+[Unit]
+Description=Flip 5 outer screen status page
+After=local-fs.target flip5-feed.service
+StartLimitIntervalSec=300
+StartLimitBurst=4
+[Service]
+ExecStart=/usr/local/sbin/flip5-cover run
+Restart=on-failure
+RestartSec=5
+Nice=5
+[Install]
+WantedBy=multi-user.target

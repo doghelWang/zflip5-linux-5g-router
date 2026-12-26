@@ -1,0 +1,62 @@
+#!/usr/bin/python3
+"""flip5-photo [FILE.jpg] [--small] [--rotate 0|90|180|270] : takes a photo with the ultrawide camera of the Flip 5
+13 megapixels (4208x3120), or 3 megapixels with --small. Brightness and white balance are automatic. Needs root.
+The outer screen uses:  --live DEG (live picture)  and  --light N (skip measuring the brightness)."""
+import os,re,subprocess,sys,time
+import numpy as np
+from PIL import Image
+a=sys.argv[1:]
+if '-h' in a or '--help' in a: sys.exit(__doc__)
+small='--small' in a; rot=int(a[a.index('--rotate')+1]) if '--rotate' in a else 0; names=[x for i,x in enumerate(a) if not x.startswith('-') and (i==0 or a[i-1] not in('--rotate','--light','--live'))]
+out=names[0] if names else time.strftime('photo-%Y%m%d-%H%M%S.jpg'); RAW='/run/flip5-photo.raw'; PW='/sys/bus/platform/devices/ac15000.cci/power/control'
+def sh(*c,t=20): return subprocess.run(c,capture_output=True,text=True,timeout=t)
+def med():
+    for i in range(8):
+        r=sh('media-ctl','-d','/dev/media%d'%i,'-p').stdout
+        if 'msm_csiphy2' in r and 'imx258' in r: return '/dev/media%d'%i,re.search(r'imx258 \d+-001a',r)[0]
+    sys.exit('camera is not started; run: flip5-camera start')
+D,S=med(); SD=sh('media-ctl','-d',D,'-e',S).stdout.strip(); V=sh('media-ctl','-d',D,'-e','msm_vfe0_video0').stdout.strip()
+def mode(W,H):
+    sh('media-ctl','-d',D,'-r'); sh('media-ctl','-d',D,'-l','"msm_csiphy2":1->"msm_csid0":0[1],"msm_csid0":1->"msm_vfe0_rdi0":0[1]')
+    for e in ('"%s":0'%S,'"msm_csiphy2":0','"msm_csid0":0','"msm_vfe0_rdi0":0'):
+        r=sh('media-ctl','-d',D,'-V','%s[fmt:SBGGR10_1X10/%dx%d field:none]'%(e,W,H))
+        if r.returncode: sys.exit('format refused: '+e)
+    sh('v4l2-ctl','-d',V,'--set-fmt-video=width=%d,height=%d,pixelformat=pBAA'%(W,H))
+def grab(W,H,n):
+    r=sh('v4l2-ctl','-d',V,'--stream-mmap=4','--stream-count=%d'%n,'--stream-skip=2','--stream-to='+RAW); b=np.fromfile(RAW,np.uint8); bl=(W*10//8+15)//16*16
+    if len(b)<bl*H: sys.exit('no picture from the camera: '+r.stderr[-200:])
+    k=len(b)//(bl*H); s=np.zeros((H,W),np.float32)
+    for j in range(k):
+        q=b[j*bl*H:(j+1)*bl*H].reshape(H,bl)[:,:W*5//4].reshape(H,-1,5).astype(np.uint16); s+=((q[:,:,:4]<<2)|((q[:,:,4:5]>>np.array([0,2,4,6],np.uint16))&3)).reshape(H,W)
+    os.remove(RAW); return s/k-64
+def ctl(vb,x,g): sh('v4l2-ctl','-d',SD,'-c','vertical_blanking=%d'%vb); sh('v4l2-ctl','-d',SD,'-c','exposure=%d,analogue_gain=%d,digital_gain=1024'%(x,g))
+def setexp(e,H):
+    """e = lines of the small mode at gain 1; first longer light (up to 1/15 s), then gain"""
+    f=2 if H==3120 else 1; line=min(e,3100); g=e/line; ag=min(480,max(0,round(512-512/g))); x=int(line*f); base=3118 if H==3120 else 1560; ctl(max(32,x+12-(H if H==3120 else 1560)),x,ag)
+def main():
+    fix='--light' in a; e=float(a[a.index('--light')+1]) if fix else 1500.
+    if not fix or small: mode(2104,1560)
+    if small: setexp(e,1560)
+    for i in range(0 if fix else 6):
+        setexp(e,1560); r=grab(2104,1560,1); p=float(np.percentile(r,99)); k=700/max(p,4)
+        if p>930: k=.35
+        if .8<k<1.25 or (k>1 and e>=3100*14): break
+        e=min(3100*15,max(4,e*k))
+    if small: W,H=2104,1560
+    else: W,H=4208,3120; mode(W,H); setexp(e,H)
+    r=grab(W,H,4); print('light setting %.0f, brightest %.0f of 959'%(e,np.percentile(r,99.8)))
+    r=np.clip(r,0,None); yy,xx=np.mgrid[-1:1:H*1j,-1:1:W*1j].astype(np.float32); r*=1+.55*((xx*xx*.64+yy*yy*.36))**1.0; del xx,yy   # lens edges are darker
+    m=r[::2,::2],(r[::2,1::2]+r[1::2,::2])/2,r[1::2,1::2]; ok=(m[1]>10)&(m[1]<800)&(m[0]<800)&(m[2]<800); avg=[float(c[ok].mean()) if ok.any() else 1 for c in m]; wb=(min(3,max(1,avg[1]/avg[2])),1.,min(3,max(1,avg[1]/avg[0])))
+    P=np.pad(r,1,mode='reflect'); c=lambda dy,dx:P[1+dy:H+1+dy,1+dx:W+1+dx]; X=(c(0,1)+c(0,-1))/2; Y=(c(1,0)+c(-1,0))/2; Q=(X+Y)/2; Z=(c(1,1)+c(1,-1)+c(-1,1)+c(-1,-1))/4
+    o=np.empty((H,W,3),np.float32); R,G,B=o[...,0],o[...,1],o[...,2]
+    B[::2,::2]=r[::2,::2];G[::2,::2]=Q[::2,::2];R[::2,::2]=Z[::2,::2]; R[1::2,1::2]=r[1::2,1::2];G[1::2,1::2]=Q[1::2,1::2];B[1::2,1::2]=Z[1::2,1::2]
+    G[::2,1::2]=r[::2,1::2];B[::2,1::2]=X[::2,1::2];R[::2,1::2]=Y[::2,1::2]; G[1::2,::2]=r[1::2,::2];R[1::2,::2]=X[1::2,::2];B[1::2,::2]=Y[1::2,::2]; del P,X,Y,Q,Z
+    top=min(959.,max(60.,float(np.percentile(G,99.7))*1.05)); o*=np.array(wb,np.float32)/top; o=np.minimum(o,1); l=o@np.array([.3,.59,.11],np.float32); o=np.clip(l[...,None]+(o-l[...,None])*1.35,0,1)
+    im=Image.fromarray((np.where(o<=.0031308,12.92*o,1.055*o**(1/2.4)-.055)*255+.5).astype(np.uint8))
+    if rot: im=im.rotate(-rot,expand=True)
+    im.save(out,quality=93); print('saved',os.path.abspath(out),'%dx%d'%im.size)
+try:
+    open(PW,'w').write('on')
+    if '--live' in a: mode(2104,1560); subprocess.run(['/usr/local/sbin/flip5-viewfinder',V,SD,a[a.index('--live')+1]])
+    else: main()
+finally: open(PW,'w').write('auto')

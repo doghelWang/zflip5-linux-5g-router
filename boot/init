@@ -1,0 +1,61 @@
+#!/bin/sh
+# Flip 5 permanent start. Based on Jerry-zirui/postmarketOS_on_zflip5 v1.0.0 (GPL-3.0-only),
+# https://github.com/Jerry-zirui/postmarketOS_on_zflip5
+# Normal: Ubuntu on sda35 (systemd is PID 1). After 3 failed starts, or if /cache has flip5_linux/rescue: Alpine rescue on sda29.
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/root
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /dev/pts /sys/kernel/config /mnt/cache /newroot
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t configfs configfs /sys/kernel/config 2>/dev/null
+log() { echo "<6>[flip5-init] $*" > /dev/kmsg 2>/dev/null; }
+
+n=0; while [ $n -lt 15 ]; do [ -b /dev/sda35 ] && [ -b /dev/sda7 ] && [ -n "$(ls /sys/class/udc 2>/dev/null)" ] && break; sleep 1; n=$((n+1)); done
+# always start Linux again after any restart
+[ "$(dd if=/dev/sda10 bs=13 count=1 2>/dev/null)" = "boot-recovery" ] && dd if=/dev/zero of=/dev/sda10 bs=4096 count=1 conv=notrunc 2>/dev/null
+printf '\002\000\000\000' | dd of=/dev/sda7 bs=4 count=1 conv=notrunc 2>/dev/null; sync
+
+# USB network (fixed addresses, so the computer always sees the same device)
+G=/sys/kernel/config/usb_gadget/g1
+mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/ncm.usb0
+echo 0x18d1 > $G/idVendor; echo 0xd001 > $G/idProduct; echo 0x0200 > $G/bcdUSB
+echo flip5-linux > $G/strings/0x409/serialnumber; echo Samsung-Mainline > $G/strings/0x409/manufacturer; echo "Z Flip 5 Linux" > $G/strings/0x409/product
+echo NCM > $G/configs/c.1/strings/0x409/configuration; echo 500 > $G/configs/c.1/MaxPower
+echo 02:00:00:00:f5:01 > $G/functions/ncm.usb0/dev_addr; echo 02:00:00:00:f5:02 > $G/functions/ncm.usb0/host_addr
+ln -s $G/functions/ncm.usb0 $G/configs/c.1/ 2>/dev/null
+ls /sys/class/udc | head -n 1 > $G/UDC
+ifconfig lo 127.0.0.1 up; ifconfig usb0 172.16.42.1 netmask 255.255.255.0 up
+
+R=/mnt/cache/pmos_root; F=/mnt/cache/flip5_linux
+inalp() { chroot $R /usr/bin/env PATH=/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin "$@"; }
+if mount -t ext4 -o rw,noatime /dev/sda29 /mnt/cache; then
+  mkdir -p $F; mount -t proc proc $R/proc; mount -t sysfs sysfs $R/sys; mount --rbind /dev $R/dev
+  B=$(ls -d /sys/bus/i2c/devices/*-0066 2>/dev/null | head -1 | sed 's/.*\///;s/-0066//')
+  inalp /usr/local/sbin/flip5-usbswitch $B > $F/usbswitch.log 2>&1
+  C=$(cat $F/bootcount 2>/dev/null); case "$C" in ''|*[!0-9]*) C=0;; esac; C=$((C+1)); echo $C > $F/bootcount; sync
+  log "start attempt $C"
+  inalp e2fsck -p /dev/sda35 > $F/fsck.log 2>&1; log "fsck rc $?"
+fi
+
+if [ "${C:-9}" -le 3 ] && [ ! -e $F/rescue ] && mount -t ext4 -o rw,noatime /dev/sda35 /newroot && [ -x /newroot/usr/lib/systemd/systemd ]; then
+  dmesg > $F/dmesg_init.txt; sync
+  umount $R/proc $R/sys; umount -l $R/dev; umount /mnt/cache || umount -l /mnt/cache
+  mkdir -p /newroot/dev /newroot/proc /newroot/sys
+  mount --move /dev /newroot/dev; mount --move /proc /newroot/proc; mount --move /sys /newroot/sys
+  exec switch_root /newroot /usr/lib/systemd/systemd
+fi
+
+# ---- rescue ----
+log "RESCUE mode"; umount /newroot 2>/dev/null
+rm -f $F/rescue; echo 0 > $F/bootcount; sync
+mkdir -p /etc/dropbear /lib; ln -s $R/lib/firmware /lib/firmware
+( while true; do dropbear -F -R -s -p 2022; sleep 2; done ) &
+mount --bind $R /newroot
+mount -t proc proc /newroot/proc; mount -t sysfs sysfs /newroot/sys; mount --rbind /dev /newroot/dev
+mount -t tmpfs -o mode=755 tmpfs /newroot/run; mount -t tmpfs -o mode=1777 tmpfs /newroot/tmp
+mkdir -p /newroot/ctl; mount --bind /tmp /newroot/ctl
+chroot /newroot /usr/local/sbin/flip5-server &
+# try Ubuntu again after 30 min unless someone is working here (touch /ctl/stay)
+( sleep 1800; [ -e /tmp/stay ] || { sync; reboot -f; } ) &
+while true; do sleep 3600; done

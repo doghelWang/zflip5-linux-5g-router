@@ -1,0 +1,31 @@
+/dts-v1/;
+/plugin/;
+/* Flip 5 cover screen (S6E3FC5 AMB338EH01, 720x748) on DSI1. The broken inner screen (DSI0) and the GPU stay off. */
+&tlmm {
+	b5q_cover_default: b5q-cover-default-state {
+		reset-pins { pins = "gpio42"; function = "gpio"; drive-strength = <8>; bias-disable; };
+		te-pins { pins = "gpio87"; function = "mdp_vsync"; drive-strength = <2>; bias-pull-down; };
+	};
+};
+&gpu { status = "disabled"; };
+&mdss_dsi0 { status = "disabled"; };
+&mdss_dsi0_phy { status = "disabled"; };
+&mdss_dsi1 {
+	vdda-supply = <&vreg_l3e_1p2>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+	panel@0 {
+		compatible = "samsung,b5q-s6e3fc5";
+		reg = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&b5q_cover_default>;
+		vdd3-supply = <&vreg_l2b_3p0>;
+		vci-supply = <&vreg_l8b_1p8>;
+		vddr-supply = <&vreg_l12b_1p8>;
+		reset-gpios = <&tlmm 42 1>;
+		port { b5q_cover_in: endpoint { remote-endpoint = <&mdss_dsi1_out>; }; };
+	};
+};
+&mdss_dsi1_out { remote-endpoint = <&b5q_cover_in>; data-lanes = <0 1 2 3>; qcom,te-source = "mdp_vsync_s"; };
+&mdss_dsi1_phy { vdds-supply = <&vreg_l1e_0p88>; status = "okay"; };

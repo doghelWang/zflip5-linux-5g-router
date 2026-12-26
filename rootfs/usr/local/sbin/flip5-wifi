@@ -1,0 +1,46 @@
+#!/usr/bin/python3
+"""wifi-on | wifi-off | wifi-status | wifi-list | wifi-add NAME | wifi-remove NAME | wifi-hotspot-password"""
+import getpass, json, os, socket, sys
+
+
+def ask(**m):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(90)
+    try:
+        s.connect('/run/flip5/net.sock')
+    except OSError:
+        sys.exit('The network manager is not running.')
+    s.sendall((json.dumps(m) + '\n').encode())
+    d = b''
+    while True:
+        b = s.recv(65536)
+        if not b:
+            break
+        d += b
+    return json.loads(d or b'{"ok":false,"msg":"no answer"}')
+
+
+c, a = os.path.basename(sys.argv[0]), ' '.join(sys.argv[1:])
+if c == 'wifi-status':
+    r = ask(cmd='status')
+    print('Mode:    %s\nNetwork: %s\nAddress: %s\nSaved:   %s' % (r['mode'], r['ssid'], r['ip'], ', '.join(r['saved'])))
+    if r['msg']:
+        print('Last:    ' + r['msg'])
+elif c == 'wifi-list':
+    r = ask(cmd='list')
+    for n, sig, sec in r['scan']:
+        print('%4d dBm  %-8s %s%s' % (sig, 'password' if sec else 'open', n, '  (saved)' if n in r['saved'] else ''))
+elif c in ('wifi-on', 'wifi-off'):
+    print(ask(cmd='power', on=c == 'wifi-on')['msg'])
+elif c == 'wifi-hotspot-password':
+    print(ask(cmd='hotspot-password')['msg'])
+elif c in ('wifi-add', 'wifi-remove') and a:
+    if c == 'wifi-add':
+        p = getpass.getpass('Password for "%s" (empty = open network): ' % a) if sys.stdin.isatty() else sys.stdin.readline().rstrip('\n')
+        r = ask(cmd='add', ssid=a, password=p)
+    else:
+        r = ask(cmd='remove', ssid=a)
+    print(r['msg'])
+    sys.exit(0 if r['ok'] else 1)
+else:
+    sys.exit(__doc__)

@@ -1,0 +1,11 @@
+#!/bin/sh
+# rescue system services (Alpine on /cache)
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+L=/var/log/flip5; mkdir -p $L /run /etc/dropbear; exec >$L/server.log 2>&1
+hostname flip5-rescue
+( while true; do dropbear -F -R -s -p 22; sleep 2; done ) &
+for m in qrtr qrtr-mhi mhi ath11k_pci; do modprobe $m; done
+n=0; while [ $n -lt 40 ]; do [ -e /sys/class/net/wlan0 ] && break; sleep 1; n=$((n+1)); done
+[ -s /etc/flip5/mac ] && { ip link set wlan0 down; ip link set wlan0 address "$(cat /etc/flip5/mac)"; }
+( while true; do flip5-netd; sleep 3; done ) &
+wait

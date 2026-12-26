@@ -1,0 +1,4 @@
+/dts-v1/;
+/plugin/;
+/* picture path: supplies as in Samsung's tree (0.9 V and 1.2 V for the csiphy) */
+&camss { vdda-phy-supply = <&vreg_l1e_0p88>; vdda-pll-supply = <&vreg_l3e_1p2>; status = "okay"; };

@@ -1,0 +1,24 @@
+#!/bin/bash
+# Safe way to change the outer screen program. usage: flip5-page apply FILE | undo | restart | status
+# apply: checks FILE, draws a test picture, waits until the assistant window is closed, installs it, and puts the old version back if it does not run
+[ $EUID = 0 ] || exec sudo "$0" "$@"
+P=/usr/local/sbin/flip5-cover; G=/root/flip5/flip5-cover.last-good; L=/run/flip5-page.log
+go() { systemctl reset-failed flip5-cover 2>/dev/null; systemctl restart flip5-cover; }      # reset-failed: many restarts in a row are allowed here
+runs() { local a b; sleep 15; a=$(systemctl show -p MainPID --value flip5-cover); sleep 10; b=$(systemctl show -p MainPID --value flip5-cover); [ "$a" != 0 ] && [ "$a" = "$b" ] && journalctl _PID="$a" -o cat --no-pager | grep -q "page ready"; }
+quiet() { for _ in $(seq 300); do pgrep -f "flip5-voice assistant" >/dev/null || return; sleep 1; done; }
+case "$1" in
+apply) F=$(readlink -f "$2"); [ -s "$F" ] || { echo "no such file: $2"; exit 1; }
+  T=$(mktemp -d); cp "$F" $T/flip5-cover; cd $T
+  python3 -c "import ast;ast.parse(open('flip5-cover').read())" || { echo "NOT installed: the code has an error"; exit 1; }
+  timeout 40 python3 flip5-cover preview $T/p.png </dev/null >$T/o 2>&1 && [ -s $T/p.png ] || { tail -3 $T/o; echo "NOT installed: it could not draw the page"; exit 1; }
+  install -m 755 $T/flip5-cover /root/flip5/flip5-cover.next; cp $T/p.png /tmp/flip5-page.png; rm -rf $T
+  systemctl stop flip5-page-job 2>/dev/null; systemd-run --quiet --collect --unit=flip5-page-job "$0" _do && echo "checked. It is installed when the assistant window is closed (5 minutes at most). Test picture: /tmp/flip5-page.png" ;;
+_do) quiet; [ -s $G ] || cp -p $P $G; systemctl is-active -q flip5-cover && cp -p $P $G
+  install -m 755 /root/flip5/flip5-cover.next $P; go
+  if runs; then echo "$(date '+%F %T') new page runs" > $L; else cp -p $P /root/flip5/flip5-cover.failed; cp -p $G $P; go; echo "$(date '+%F %T') the new page did not run, old one is back (failed one: /root/flip5/flip5-cover.failed)" > $L; fi ;;
+undo) [ -s $G ] || { echo "nothing to go back to"; exit 1; }; cp -p $P /root/flip5/flip5-cover.undone; cp -p $G $P; systemd-run --quiet --collect --unit=flip5-page-job "$0" _re; echo "old version is back when the window is closed" ;;
+restart) systemd-run --quiet --collect --unit=flip5-page-job "$0" _re && echo "restarts when the assistant window is closed" ;;
+_re) quiet; go ;;
+status) systemctl is-active flip5-cover; cat $L 2>/dev/null; pgrep -f "flip5-page _" >/dev/null && echo "waiting for the window to close" ;;
+*) sed -n 2,3p "$0" ;;
+esac

@@ -1,0 +1,6 @@
+[Unit]
+Description=Count the graphics start as good after a few minutes
+[Timer]
+OnBootSec=7min
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=Hands Samsung's sensor settings to the sensor processor
+After=flip5-hw.service
+Requires=flip5-hw.service
+StartLimitIntervalSec=0
+[Service]
+User=fastrpc
+ExecStartPre=/bin/bash -c 'for i in {1..20}; do [ -r /dev/fastrpc-adsp ] && exit 0; sleep .5; done; exit 1'
+ExecStart=/usr/local/bin/hexagonrpcd -f /dev/fastrpc-adsp -d adsp -s -R /usr/share/qcom/sm8550/Samsung/b5q
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target

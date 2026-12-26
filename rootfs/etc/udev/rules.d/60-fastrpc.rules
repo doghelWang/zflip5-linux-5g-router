@@ -1,0 +1,1 @@
+KERNEL=="fastrpc-adsp", OWNER="fastrpc", GROUP="fastrpc", MODE="0660"

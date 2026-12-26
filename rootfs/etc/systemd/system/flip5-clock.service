@@ -1,0 +1,10 @@
+[Unit]
+Description=Remember the time for the next start (the phone's clock restarts in 1970; systemd starts from the date of /usr/lib/clock-epoch)
+After=chrony.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/bin/sh -c '[ $(date +%%s) -gt 1798200000 ] && touch /usr/lib/clock-epoch; exit 0'
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,31 @@
+#!/bin/bash
+# Speakers and microphones of the Flip 5. usage: flip5-sound start|stable|status|reset|disable|test
+# Safety: after 2 starts in a row that never became stable, sound stays off until "flip5-sound reset".
+C=/var/lib/flip5/sound-starts; mkdir -p /var/lib/flip5; P=/sys/module/firmware_class/parameters/path
+card() { grep -q B5Q /proc/asound/cards 2>/dev/null; }
+s() { amixer -q -c0 cset "name=$1" -- "$2" >/dev/null || echo "setting failed: $1"; }
+mixer() {
+  s 'PRIMARY_MI2S_RX Audio Mixer MultiMedia1' 1,1; s 'stream0.vol_ctrl0 MultiMedia1 Playback Volu' 8192
+  s 'BottomAmp SPK Profile' 0; s 'BottomAmp SPK Gain' -2,-2; s 'BottomAmp SPK Mute' 0,0; s 'BottomAmp SPK Active' 1,1
+  s 'MultiMedia3 Mixer TX_CODEC_DMA_TX_3' 1,1; s 'TX DEC0 MUX' MSM_DMIC; s 'TX DEC1 MUX' MSM_DMIC; s 'TX DMIC MUX0' DMIC1; s 'TX DMIC MUX1' DMIC3
+  s 'TX_AIF1_CAP Mixer DEC0' 1; s 'TX_AIF1_CAP Mixer DEC1' 1; s 'TX_DEC0 Volume' 90; s 'TX_DEC1 Volume' 90
+}
+case "$1" in
+start)
+  if ! card; then
+    n=$(cat $C 2>/dev/null || echo 0); [ "$n" -ge 2 ] && { echo "sound kept off after $n bad starts; run: flip5-sound reset"; exit 0; }
+    for i in $(seq 60); do grep -qx running /sys/class/remoteproc/*/state && for r in /sys/class/remoteproc/*; do [ "$(cat $r/name)$(cat $r/state)" = adsprunning ] && ok=1; done; [ "$ok" ] && break; sleep 2; done
+    [ "$ok" ] || { echo "audio processor is not running"; exit 1; }
+    while [ $(cut -d. -f1 /proc/uptime) -lt 45 ]; do sleep 1; done     # give it time to finish starting
+    echo $((n+1)) > $C; sync; old=$(cat $P); echo -n /usr/lib/flip5-firmware > $P
+    for m in snd-soc-lpass-va-macro snd-soc-lpass-tx-macro snd-soc-sc8280xp; do timeout 30 modprobe -i $m || exit 1; done
+    for i in $(seq 40); do card && break; sleep .5; done; sleep 3; echo -n "$old" > $P
+  fi
+  card || { echo "no sound card"; exit 1; }; mixer; echo "sound ready" ;;
+stable) card && { echo 0 > $C; sync; } ;;
+reset) echo 0 > $C ;;
+disable) systemctl disable flip5-sound.service flip5-sound-stable.timer; echo "off from the next restart" ;;
+status) echo "bad starts: $(cat $C 2>/dev/null)"; card && echo "sound card: ready" || echo "sound card: none" ;;
+test) mixer; speaker-test -D plughw:0,0 -c 2 -t sine -f 800 -S 5 -l 1 >/dev/null && echo played ;;
+*) sed -n 2,3p $0 ;;
+esac

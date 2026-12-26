@@ -1,0 +1,15 @@
+[Unit]
+Description=Flip 5 mobile modem
+After=local-fs.target dbus.service flip5-feed.service flip5-cover.service flip5-rmtfs.service flip5-tqftp.service
+Wants=flip5-feed.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# the screen driver first, then the modem; goes on at once if the page is switched off
+ExecStartPre=/bin/bash -c "for i in {1..50}; do [ -e /run/flip5-cover.loaded ] && exit 0; systemctl is-active -q flip5-cover || exit 0; sleep .2; done; exit 0"
+ExecStart=/usr/local/sbin/flip5-modem start
+# a clean shutdown is not a freeze, so it does not count against the modem
+ExecStop=/usr/local/sbin/flip5-modem stop
+TimeoutStartSec=120
+[Install]
+WantedBy=multi-user.target

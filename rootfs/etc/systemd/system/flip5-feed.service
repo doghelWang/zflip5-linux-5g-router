@@ -1,0 +1,11 @@
+[Unit]
+Description=Freeze guard: restarts the phone if the system hangs for a minute
+DefaultDependencies=no
+[Service]
+Nice=-10
+ExecStartPre=-/sbin/insmod /lib/modules/%v/extra/softdog.ko soft_margin=60
+ExecStart=/bin/bash -c 'exec 3>/dev/watchdog0; while :; do echo -n . >&3; sleep 5; done'
+Restart=always
+RestartSec=1
+[Install]
+WantedBy=multi-user.target

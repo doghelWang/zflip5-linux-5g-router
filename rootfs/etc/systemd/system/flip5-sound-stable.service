@@ -1,0 +1,5 @@
+[Unit]
+Description=Flip 5 sound started well
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/flip5-sound stable

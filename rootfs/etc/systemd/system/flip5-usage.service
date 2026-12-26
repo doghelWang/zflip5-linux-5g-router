@@ -1,0 +1,10 @@
+[Unit]
+Description=Counts the data used by the hotspot devices
+After=flip5-router.service
+[Service]
+ExecStart=/usr/local/sbin/flip5-usage run
+Restart=always
+RestartSec=10
+Nice=10
+[Install]
+WantedBy=multi-user.target

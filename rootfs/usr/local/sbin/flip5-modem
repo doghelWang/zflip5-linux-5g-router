@@ -1,0 +1,41 @@
+#!/bin/bash
+# flip5-modem start|status : bring up the mobile modem on the Flip 5.
+# Calibration partitions are only ever READ; the modem works on copies.
+K=/lib/modules/$(uname -r)/extra; F=/lib/firmware/qcom/sm8550/samsung/b5q; E=/var/lib/flip5-rmtfs; S=/var/lib/flip5-modem
+rp() { for r in /sys/class/remoteproc/*; do [ "$(cat $r/name)" = modem ] && echo $r; done | head -1; }
+case "$1" in
+start)
+  mkdir -p $S $E $F; chmod 700 $E
+  # safety cut-out: two starts in a row that never reached 5 stable minutes -> stay off
+  n=$(cat $S/tries 2>/dev/null || echo 0)
+  if [ "$n" -ge 3 ] && [ ! -e $S/force ]; then echo "modem left OFF after $n failed starts; run: flip5-modem reset"; exit 0; fi
+  echo $((n+1)) > $S/tries; rm -f $S/force; sync
+  if [ ! -f $F/.done ]; then mkdir -p /mnt/modem /mnt/ap
+    mountpoint -q /mnt/modem || mount -o ro /dev/disk/by-partlabel/modem /mnt/modem || exit 1
+    mountpoint -q /mnt/ap || mount -o ro /dev/disk/by-partlabel/apnhlos /mnt/ap || exit 1
+    cp -r /mnt/modem/image/{modem.*,modem_dtb.*,modem_pr,modem*.jsn} $F/ && cp /mnt/ap/image/ipa_fws.* $F/ && touch $F/.done || exit 1; fi
+  if [ ! -f $E/.done ]; then for x in modemst1:modem_fs1 modemst2:modem_fs2 fsg:modem_fsg fsc:modem_fsc; do
+    cat /dev/disk/by-partlabel/${x%:*} > $E/${x#*:} && cmp /dev/disk/by-partlabel/${x%:*} $E/${x#*:} || exit 1; done; touch $E/.done; sync; fi
+  # keep a dated copy of the modem's working settings
+  mkdir -p $S/bak; [ "$n" -eq 0 ] && cp -p $E/modem_* $S/bak/
+  modprobe qcom_pd_mapper; modprobe qrtr-smd
+  [ -e /sys/module/ipa_b5q ] || insmod $K/ipa_b5q.ko || exit 1
+  [ -e /sys/module/b5q_modem_ov ] || insmod $K/b5q_modem_ov.ko || exit 1
+  for i in $(seq 1 20); do [ -c /dev/qcom_rmtfs_mem1 ] && [ -n "$(rp)" ] && [ -e /sys/bus/platform/devices/3f40000.ipa/driver ] && break; sleep .5; done
+  R=$(rp); [ -n "$R" ] && [ -c /dev/qcom_rmtfs_mem1 ] || { echo "modem device missing"; exit 1; }
+  echo disabled > $R/recovery
+  systemctl start flip5-tqftp; for i in $(seq 20); do qrtr-lookup | awk '$1==4096' | grep -q . && break; sleep .05; done; systemctl start flip5-rmtfs
+  for i in $(seq 1 250); do sleep .1; [ "$(cat $R/state)" = running ] && qrtr-lookup | grep -q "Device Management Service" && { echo "modem running"; "$0" radio; exit 0; }; done
+  echo "modem did not start: $(cat $R/state)"; exit 1;;
+radio) # radio on + SIM active; the modem does not always do this by itself
+  for i in $(seq 12); do
+    timeout 10 qmicli -d qrtr://0 --dms-get-operating-mode 2>/dev/null | grep -q "'online'" && break
+    timeout 10 qmicli -d qrtr://0 --dms-set-operating-mode=online >/dev/null 2>&1; sleep .5; done
+  timeout 60 python3 /usr/local/lib/flip5/sim-activate.py; exit 0;;
+stable) echo 0 > $S/tries; sync;;
+stop) # before a restart: sign off from the network, otherwise it keeps the old data session and the next start waits for it
+  echo 0 > $S/tries; sync; timeout 6 qmicli -d qrtr://0 --dms-set-operating-mode=low-power 2>&1 | tail -1; sleep 1.5;;
+reset) mkdir -p $S; echo 0 > $S/tries; echo "ok - restart the phone to try again";;
+status) R=$(rp); echo "modem: $([ -n "$R" ] && cat $R/state || echo 'not set up')"; mmcli -m any 2>/dev/null | grep -E "state:|signal quality|access tech|operator name|failed" | sed 's/^ *[A-Za-z0-9 ]* *|//';;
+*) echo "flip5-modem start|status|reset";;
+esac

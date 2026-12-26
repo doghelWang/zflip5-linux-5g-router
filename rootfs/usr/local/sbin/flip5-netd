@@ -1,0 +1,632 @@
+#!/usr/bin/python3
+"""Flip 5 network manager: joins saved Wi-Fi, otherwise opens the Flip5-Setup hotspot with a setup page."""
+import html, http.server, json, os, re, secrets, signal, socket, subprocess, sys, threading, time, urllib.parse
+
+ETC, RUN, LOGD = '/etc/flip5', '/run/flip5', '/var/log/flip5'
+NETS, APF, SOCK = ETC + '/networks.json', ETC + '/ap.json', RUN + '/net.sock'
+IF, AP_IP, AP_SSID = 'wlan0', '192.168.50.1', 'Flip5-Setup'
+BOOT_WAIT, LOST_WAIT, TRY_WAIT, AP_RETRY = 90, 180, 60, 300
+ENV = dict(os.environ, PATH='/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL='C')
+
+WLOG = LOGD + '/wpa-events.log'
+# the channels allowed in China; 5 GHz works since the phone's own board data is used (26 Dec 2026)
+FREQS = [str(2407 + 5 * c) for c in range(1, 14)] + [str(5000 + 5 * c) for c in (*range(36, 65, 4), *range(149, 166, 4))]
+OFF = RUN + '/wifi-off'      # exists = switched off by the owner; in /run, so Wi-Fi is on again after a restart of the phone
+lock = threading.RLock()
+wake = threading.Event()
+S = dict(mode='starting', ssid='', ip='', msg='', scan=[], freq={}, pending=None, last_http=0, res=None, n=0)
+procs = {}
+
+
+def log(*a):
+    line = '%s %s' % (time.strftime('%F %T'), ' '.join(map(str, a)))
+    try:
+        p = LOGD + '/net.log'
+        if os.path.exists(p) and os.path.getsize(p) > 300000:
+            os.replace(p, p + '.1')
+        with open(p, 'a') as f:
+            f.write(line + '\n')
+    except OSError:
+        pass
+
+
+def sh(*c, t=15):
+    try:
+        r = subprocess.run(c, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=t, env=ENV)
+        return r.returncode, r.stdout.decode('utf-8', 'replace')
+    except Exception as e:
+        return 1, str(e)
+
+
+def save(path, obj):
+    tmp = path + '.new'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        json.dump(obj, f, ensure_ascii=False, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def spawn(name, *c):
+    stop(name)
+    out = open('%s/%s.log' % (LOGD, name), 'wb')
+    procs[name] = subprocess.Popen(c, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=ENV)
+
+
+def stop(*names):
+    for n in names:
+        p = procs.pop(n, None)
+        if p and p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(4)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+
+
+def alive(n):
+    return n in procs and procs[n].poll() is None
+
+
+def check(ssid, pw):
+    b = ssid.encode('utf-8', 'surrogateescape')
+    if not 1 <= len(b) <= 32:
+        return 'The network name must be 1 to 32 characters.'
+    if pw and not (re.fullmatch(r'[\x20-\x7e]{8,63}', pw) or re.fullmatch(r'[0-9a-fA-F]{64}', pw)):
+        return 'The password must be 8 to 63 normal characters (or empty for an open network).'
+    return ''
+
+
+def wpa_conf(nets):
+    o = ['ctrl_interface=/run/wpa_supplicant', 'country=CN', 'freq_list=' + ' '.join(FREQS), '']
+    for n in nets:
+        o += ['network={', '  ssid=' + n['ssid'].encode('utf-8', 'surrogateescape').hex(), '  scan_ssid=1',
+              '  priority=%d' % n.get('priority', 5)]
+        if n.get('at'):      # channel is known: look only there
+            o.append('  scan_freq=' + ' '.join(str(x) for x in n['at']))
+        pw = n.get('password', '')
+        if not pw:
+            o.append('  key_mgmt=NONE')
+        elif re.fullmatch(r'[0-9a-fA-F]{64}', pw):
+            o += ['  psk=' + pw, '  key_mgmt=WPA-PSK WPA-PSK-SHA256']
+        else:
+            o += ['  psk="%s"' % pw, '  key_mgmt=WPA-PSK WPA-PSK-SHA256 SAE', '  ieee80211w=1']
+        o += ['}', '']
+    p = RUN + '/wpa.conf'
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        f.write('\n'.join(o))
+    return p
+
+
+def link():
+    r, o = sh('iw', 'dev', IF, 'link')
+    m = re.search(r'SSID: (.*)', o)
+    return m[1].strip() if m and 'Connected to' in o else ''
+
+
+def ip4():
+    r, o = sh('ip', '-4', '-o', 'addr', 'show', IF)
+    m = re.search(r'inet ([\d.]+)', o)
+    return m[1] if m else ''
+
+
+def unesc(s):
+    try:
+        return re.sub(rb'\\x([0-9a-f]{2})', lambda m: bytes([int(m[1], 16)]), s.encode()).decode()
+    except UnicodeDecodeError:
+        return s
+
+
+def off():
+    return os.path.exists(OFF)
+
+
+def wrong_key():
+    try:
+        return 'WRONG_KEY' in open(WLOG, errors='replace').read()
+    except OSError:
+        return False
+
+
+def refused():
+    """several tries without success"""
+    return 'TEMP-DISABLED' in sh('wpa_cli', '-p', '/run/wpa_supplicant', '-i', IF, 'list_networks', t=5)[1]
+
+
+HOLD = '/run/flip5-hotspot-hold'
+
+
+def hotspot_freq():
+    m = re.search(r'type AP\b.*?\((\d+) MHz\)', sh('iw', 'dev', 'ap0', 'info')[1], re.S)
+    return int(m[1]) if m else 0
+
+
+def pause_hotspot(on):
+    """The radio cannot join a Wi-Fi on another channel than the Flip5-5G hotspot has (measured 26 Dec 2026: no answer to the login).
+    So flip5-router closes the hotspot for these seconds and opens it again on the new channel."""
+    if on:
+        open(HOLD, 'w').close()
+    elif os.path.exists(HOLD):
+        os.remove(HOLD)
+    else:
+        return
+    log('5G hotspot', 'pauses while joining' if on else 'may open again')
+    sh('systemctl', 'kill', '-s', 'USR1', '--kill-whom=main', 'flip5-router')
+    for _ in range(25 if on else 0):
+        if not os.path.exists('/sys/class/net/ap0'):
+            break
+        time.sleep(.2)
+
+
+def reachable(nets):
+    """(networks to try, does the hotspot have to pause for them)"""
+    f = hotspot_freq()
+    if not f:
+        return nets, False
+    near = [n for n in nets if n['ssid'] in S['freq']]
+    # one channel in each band at the same time is fine: 5 GHz Wi-Fi beside a 2.4 GHz hotspot
+    same = [n for n in near if any(x == f or (x > 4000) != (f > 4000) for x in S['freq'][n['ssid']])]
+    return (same, False) if same else (near, True) if near else (nets, False)
+
+
+def do_scan(*how):
+    for _ in range(3):
+        r, o = sh('iw', 'dev', IF, 'scan', 'freq', *FREQS, *how, t=20)
+        if r == 0:
+            break
+        time.sleep(2)
+    best, fr = {}, {}
+    for blk in re.split(r'\nBSS ', '\n' + o):
+        a, b = re.search(r'signal: (-?[\d.]+)', blk), re.search(r'\n\tSSID: (.+)', blk)
+        if a and b and b[1].strip() and not b[1].startswith('\\x00'):
+            n, sec = unesc(b[1].strip()), bool(re.search(r'\t(RSN|WPA):', blk))
+            q = re.search(r'\n\tfreq: (\d+)', blk)
+            if q:
+                fr.setdefault(n, set()).add(int(q[1]))
+            if n not in best or float(a[1]) > best[n][0]:
+                best[n] = (float(a[1]), sec)
+    if best:
+        S['freq'] = fr
+        S['scan'] = sorted(([n, int(v[0]), v[1]] for n, v in best.items()), key=lambda x: -x[1])[:40]
+    return S['scan']
+
+
+def sta_start(nets):
+    stop('hostapd', 'dnsmasq', 'udhcpc', 'wpa')
+    sh('ip', 'addr', 'flush', 'dev', IF)
+    sh('iw', 'dev', IF, 'set', 'type', 'managed')
+    sh('ip', 'link', 'set', IF, 'up')
+    try:
+        os.remove(WLOG)
+    except OSError:
+        pass
+    spawn('wpa', 'wpa_supplicant', '-f', WLOG, '-i', IF, '-c', wpa_conf(nets))
+
+
+def ask_address():
+    spawn('udhcpc', 'udhcpc', '-f', '-i', IF, '-t', '5', '-T', '2', '-A', '3', '-x', 'hostname:flip5',
+          '-s', '/usr/share/udhcpc/default.script')
+
+
+def remember(ssid):
+    """channel and time of the last use, so the next joining is quick"""
+    m = re.search(r'freq: (\d+)', sh('iw', 'dev', IF, 'link')[1])
+    nets = load(NETS, [])
+    new = max([n.get('used', 0) for n in nets] or [0])
+    for n in nets:
+        if n['ssid'] == ssid and m and (n.get('freq') != int(m[1]) or not n.get('used') or n['used'] < new):
+            n.update(freq=int(m[1]), used=int(time.time()))
+            save(NETS, nets)
+
+
+def sta_wait(sec, want=None):
+    end = time.time() + sec
+    nudged = 0
+    while time.time() < end:
+        beat()
+        if off() or S['pending']:
+            return False
+        if want and wrong_key():
+            S['why'] = 'password'
+            return False
+        if want and end - time.time() < sec - 15 and refused():
+            return False
+        n = link()
+        if n and 'udhcpc' not in procs:
+            ask_address()
+        if n and (want is None or unesc(n) == want):
+            if ip4():
+                sh('iw', 'dev', IF, 'set', 'power_save', 'off')
+                S.update(mode='wifi', ssid=unesc(n), ip=ip4())
+                remember(S['ssid'])
+                log('connected', S['ssid'], S['ip'])
+                for c in ('online', 'refresh', 'makestep'):
+                    sh('chronyc', c)
+                return True
+            if time.time() - nudged > 12:
+                nudged = time.time()
+                if alive('udhcpc'):
+                    procs['udhcpc'].send_signal(signal.SIGUSR1)
+        time.sleep(.2)
+    return False
+
+
+def ap_start():
+    if S['mode'] != 'hotspot':
+        S['mode'] = 'preparing hotspot'
+    stop('udhcpc', 'wpa', 'hostapd', 'dnsmasq')
+    sh('ip', 'link', 'set', IF, 'up')
+    do_scan()
+    ap = load(APF, {})
+    sh('ip', 'link', 'set', IF, 'down')
+    sh('ip', 'addr', 'flush', 'dev', IF)
+    with open(RUN + '/hostapd.conf', 'w') as f:
+        os.chmod(f.name, 0o600)
+        f.write('interface=%s\ndriver=nl80211\nssid=%s\ncountry_code=CN\nhw_mode=g\nchannel=6\nieee80211n=1\nwmm_enabled=1\n'
+                'auth_algs=1\nwpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_passphrase=%s\n' % (IF, AP_SSID, ap['password']))
+    spawn('hostapd', 'hostapd', RUN + '/hostapd.conf')
+    time.sleep(3)
+    sh('ip', 'addr', 'add', AP_IP + '/24', 'dev', IF)
+    spawn('dnsmasq', 'dnsmasq', '-k', '--conf-file=/dev/null', '--no-resolv', '--no-hosts', '--interface=' + IF, '--bind-interfaces',
+          '--except-interface=lo', '--dhcp-range=192.168.50.10,192.168.50.100,1h', '--address=/#/' + AP_IP,
+          '--dhcp-leasefile=' + RUN + '/leases')
+    time.sleep(1)
+    r, o = sh('iw', 'dev', IF, 'info')
+    ok = alive('hostapd') and 'type AP' in o
+    S.update(mode='hotspot' if ok else 'hotspot failed', ssid=AP_SSID, ip=AP_IP if ok else '')
+    log('hotspot', 'up' if ok else 'FAILED')
+    return ok
+
+
+def clients():
+    r, o = sh('iw', 'dev', IF, 'station', 'dump')
+    return o.count('Station ')
+
+
+def seen(nets):
+    """looks for a saved Wi-Fi while the hotspots stay open. Closing Flip5-Setup crashes the Wi-Fi chip for about 10 s
+    (firmware, 26 Dec 2026), so it is closed only when there is something to join. Hidden networks are asked for by name."""
+    names = [n['ssid'] for n in nets]
+    r, o = sh('iw', 'dev', IF, 'scan', 'freq', *FREQS, 'ap-force', *[x for n in names[:8] for x in ('ssid', n)], t=20)
+    try:
+        open(RUN + '/searched', 'w').write(str(time.time()))      # flip5-power then checks the chip
+    except OSError:
+        pass
+    return r == 0 and any(unesc(x.strip()) in names for x in re.findall(r'\n\tSSID: (.+)', o))
+
+
+def beat():
+    ok = S['mode'] in ('wifi', 'hotspot', 'trying', 'off')
+    try:
+        with open('/ctl/alive', 'w') as f:
+            f.write('%s %s\n' % (int(float(open('/proc/uptime').read().split()[0])), 'ok' if ok else 'no'))
+    except OSError:
+        pass
+
+
+def try_pending():
+    p, S['pending'] = S['pending'], None
+    log('trying new network', p['ssid'])
+    S.update(mode='trying', ssid=p['ssid'], ip='', msg='Trying %s ...' % p['ssid'], why='')
+    num = p.pop('n', 0)
+    if reachable([p])[1]:
+        pause_hotspot(True)
+    S['cur'] = dict(p, n=num)
+    at = sorted(f for f in S['freq'].get(p['ssid'], []))
+    sta_start([dict(p, priority=99, at=at)])
+    joined = sta_wait(10 if at else TRY_WAIT, p['ssid'])
+    if at and not joined and not S['why'] and not off() and not S['pending']:
+        if not link():      # not on that channel any more: look everywhere
+            sta_start([dict(p, priority=99)])
+        joined = sta_wait(TRY_WAIT - 10, p['ssid'])
+    S['cur'] = None
+    pause_hotspot(False)
+    if joined:
+        nets = [n for n in load(NETS, []) if n['ssid'] != p['ssid']]
+        for n in nets:
+            n['priority'] = min(n.get('priority', 5), 8)
+        save(NETS, [dict(p, priority=9)] + nets)
+        remember(p['ssid'])
+        S['msg'] = 'Joined %s and saved it.' % p['ssid']
+        S['res'] = dict(n=num, ok=True, ssid=p['ssid'], why='')
+        log(S['msg'])
+        return True
+    S['res'] = dict(n=num, ok=False, ssid=p['ssid'], why=S['why'])
+    S['msg'] = 'Could not join %s. Check the password and try again.' % p['ssid']
+    log(S['msg'])
+    return False
+
+
+def switched_off():
+    stop('udhcpc', 'wpa', 'hostapd', 'dnsmasq')
+    sh('ip', 'addr', 'flush', 'dev', IF)
+    sh('iw', 'dev', IF, 'set', 'type', 'managed')
+    sh('ip', 'link', 'set', IF, 'down')
+    S.update(mode='off', ssid='', ip='', msg='', scan=[])
+    log('Wi-Fi switched off')
+    try:      # the home router no longer answers for names; flip5-5g would notice this only after 20 to 60 s
+        open('/etc/resolv.conf', 'w').write('# flip5-5g: mobile only\nnameserver 223.5.5.5\nnameserver 119.29.29.29\n')
+    except OSError:
+        pass
+    while off():
+        beat()
+        if wake.wait(5):
+            wake.clear()
+    S['mode'] = 'joining'
+    log('Wi-Fi switched on')
+
+
+def manager():
+    first = True
+    again = 60
+    while True:
+        if off():
+            switched_off()
+        nets = load(NETS, [])
+        if S['pending']:
+            if try_pending():
+                hold()
+                continue
+            nets = load(NETS, [])
+        joined = False
+        if nets:
+            S['mode'] = 'joining'
+            stop_hot = False
+            last = max(nets, key=lambda n: n.get('used', 0))
+            if last.get('freq') and (hotspot_freq() in (0, last['freq']) or (hotspot_freq() > 4000) != (last['freq'] > 4000)):      # first the one used last, on its channel: 2 to 3 s
+                sta_start([dict(last, at=[last['freq']])])
+                if sta_wait(5) or link() and sta_wait(10):
+                    first = False
+                    again = 60
+                    hold()
+                    continue
+                if off() or S['pending']:
+                    continue
+            if hotspot_freq():      # prefer a network on the hotspot's channel, then nobody is disconnected
+                stop('hostapd', 'dnsmasq', 'udhcpc', 'wpa')
+                sh('iw', 'dev', IF, 'set', 'type', 'managed')
+                sh('ip', 'link', 'set', IF, 'up')
+                do_scan()
+                nets, stop_hot = reachable(nets)
+            if stop_hot:
+                pause_hotspot(True)
+            sta_start(nets)
+            joined = sta_wait(BOOT_WAIT if first else 45)
+            pause_hotspot(False)
+        first = False
+        if joined:
+            again = 60
+            hold()
+            continue
+        if off() or S['pending']:
+            continue
+        if not ap_start():
+            time.sleep(10)
+            continue
+        look, gap = time.monotonic() + again, 120
+        again = 60
+        while alive('hostapd') and not S['pending'] and not off():
+            beat()
+            if wake.wait(5):
+                wake.clear()
+            nets = load(NETS, [])
+            if nets and time.monotonic() > look and clients() == 0 and time.time() - S['last_http'] > 60:
+                if seen(nets):
+                    log('saved network in reach, joining')
+                    again = 900      # used only if joining fails
+                    break
+                look, gap = time.monotonic() + gap, min(gap * 2, 900)      # after 2, 4, 8, then every 15 minutes
+
+
+def hold():
+    """stay here while Wi-Fi works"""
+    lost = None
+    while not S['pending'] and not off():
+        beat()
+        if wake.wait(5):
+            wake.clear()
+            if S.pop('reload', None):
+                return
+        n, a = link(), ip4()
+        if n and a:
+            S.update(mode='wifi', ssid=unesc(n), ip=a)
+            lost = None
+        else:
+            lost = lost or time.time()
+            S['ip'] = a
+            if not alive('wpa') or not alive('udhcpc') or time.time() - lost > LOST_WAIT:
+                log('Wi-Fi lost')
+                return
+
+
+TOKEN = secrets.token_hex(12)
+PAGE = '''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flip 5 Wi-Fi setup</title><style>body{font:17px system-ui,sans-serif;margin:0;background:#f4f5f7;color:#16181d}
+main{max-width:460px;margin:auto;padding:20px}h1{font-size:22px}label{display:block;margin:16px 0 6px;font-weight:600}
+input,select,button{width:100%%;box-sizing:border-box;font:inherit;padding:13px;border:1px solid #9aa1ad;border-radius:8px;background:#fff;color:#16181d}
+button{background:#1254c4;color:#fff;border:0;margin-top:22px;font-weight:600}.m{background:#fff3cd;padding:12px;border-radius:8px}
+small{color:#4a5160}@media(prefers-color-scheme:dark){body{background:#14161a;color:#eceef2}input,select{background:#22262d;color:#eceef2}
+.m{background:#4a3c0c}small{color:#b3bac6}}</style><main><h1>Choose a Wi-Fi for the Flip 5</h1>%s
+<form method="post" action="/join"><input type="hidden" name="t" value="%s"><label for="s">Network</label><select id="s" name="s">%s
+<option value="">Other / hidden network</option></select><label for="o">Name, if not in the list</label><input id="o" name="o" autocapitalize="none" autocomplete="off">
+<label for="p">Wi-Fi password</label><input id="p" name="p" type="password" autocomplete="off"><button>Connect</button></form>
+<p><small>The hotspot turns off while the phone tries the new Wi-Fi (about 1 minute). If it cannot join, Flip5-Setup comes back.</small></p></main></html>'''
+
+
+class H(http.server.BaseHTTPRequestHandler):
+    timeout = 15
+
+    def log_message(self, *a):
+        pass
+
+    def out(self, code, body, **hd):
+        b = body.encode('utf-8', 'replace')
+        self.send_response(code)
+        for k, v in dict({'Content-Type': 'text/html; charset=utf-8', 'Content-Length': str(len(b)), 'Cache-Control': 'no-store',
+                          'X-Frame-Options': 'DENY'}, **{k.replace('_', '-'): v for k, v in hd.items()}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        S['last_http'] = time.time()
+        if self.headers.get('Host', '').split(':')[0] != AP_IP:
+            return self.out(302, '', Location='http://%s/' % AP_IP)
+        opts = ''.join('<option value="%s">%s (%s%d dBm)</option>' % (html.escape(n, True), html.escape(n), '' if sec else 'open, ', sig)
+                       for n, sig, sec in S['scan'] if n != AP_SSID)
+        msg = '<p class="m" role="status">%s</p>' % html.escape(S['msg']) if S['msg'] else ''
+        self.out(200, PAGE % (msg, TOKEN, opts))
+
+    def do_POST(self):
+        S['last_http'] = time.time()
+        n = int(self.headers.get('Content-Length') or 0)
+        if n > 4000 or self.headers.get('Host', '').split(':')[0] != AP_IP:
+            return self.out(400, 'bad request')
+        q = urllib.parse.parse_qs(self.rfile.read(n).decode('utf-8', 'replace'), keep_blank_values=True)
+        g = lambda k: q.get(k, [''])[0]
+        if not secrets.compare_digest(g('t').encode(), TOKEN.encode()):
+            return self.out(403, 'Please reload the page and try again.')
+        ssid = g('o') or g('s')
+        err = check(ssid, g('p'))
+        if err:
+            S['msg'] = err
+            return self.out(303, '', Location='/')
+        self.out(200, '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><p style="font:18px system-ui;padding:20px">'
+                      'Trying <b>%s</b> now. This hotspot turns off for about a minute.<br><br>If it works, join the same Wi-Fi and use <b>flip5.local</b>. '
+                      'If Flip5-Setup comes back, the password was probably wrong.</p>' % html.escape(ssid))
+        def go():
+            time.sleep(2)
+            S['pending'] = dict(ssid=ssid, password=g('p'))
+            wake.set()
+        threading.Thread(target=go, daemon=True).start()
+
+
+def web():
+    while True:
+        if S['mode'] == 'hotspot':
+            try:
+                srv = http.server.ThreadingHTTPServer((AP_IP, 80), H)
+                srv.daemon_threads = True
+                th = threading.Thread(target=srv.serve_forever, daemon=True)
+                th.start()
+                while S['mode'] == 'hotspot':
+                    time.sleep(1)
+                srv.shutdown()
+                srv.server_close()
+            except OSError as e:
+                log('web', e)
+        time.sleep(1)
+
+
+def command(m):
+    c = m.get('cmd')
+    if c == 'status':
+        return dict(ok=True, **{k: S[k] for k in ('mode', 'ssid', 'ip', 'msg', 'res')}, saved=[n['ssid'] for n in load(NETS, [])])
+    if c == 'list':
+        for _ in range(40):      # a search would slow down joining
+            if S['mode'] not in ('joining', 'trying'):
+                break
+            time.sleep(.2)
+        with lock:
+            return dict(ok=True, scan=do_scan() if S['mode'] in ('wifi', 'joining') else do_scan('ap-force') if S['mode'] == 'hotspot' and m.get('fresh') else S['scan'], saved=[n['ssid'] for n in load(NETS, [])])
+    if c == 'power':
+        if m['on']:
+            if off():
+                os.remove(OFF)
+        else:
+            S['pending'] = None
+            open(OFF, 'w').close()
+        wake.set()
+        return dict(ok=True, msg='Wi-Fi ' + ('on' if m['on'] else 'off, until it is switched on or the phone restarts'))
+    if c in ('add', 'join'):
+        if c == 'join':      # a saved network, with its saved password
+            m['password'] = next((n.get('password', '') for n in load(NETS, []) if n['ssid'] == m['ssid']), None)
+            if m['password'] is None:
+                return dict(ok=False, msg='That network is not saved.')
+        cur = S.get('cur')
+        if cur and S['mode'] == 'trying' and (cur['ssid'], cur.get('password', '')) == (m['ssid'], m['password']):
+            return dict(ok=True, n=cur['n'], msg='Already trying %s.' % m['ssid'])
+        if c == 'join' and S['mode'] == 'wifi' and S['ssid'] == m['ssid']:
+            S['n'] += 1
+            S['res'] = dict(n=S['n'], ok=True, ssid=m['ssid'], why='')
+            return dict(ok=True, n=S['n'], msg='Already connected.')
+        if off():
+            os.remove(OFF)
+        e = check(m['ssid'], m['password'])
+        if e:
+            return dict(ok=False, msg=e)
+        S['n'] += 1
+        S['pending'] = dict(ssid=m['ssid'], password=m['password'], n=S['n'])
+        S['msg'] = 'Trying %s ...' % m['ssid']
+        wake.set()
+        return dict(ok=True, n=S['n'], msg='Trying %s for up to 60 s. Your connection may drop. If it fails, the old network comes back.' % m['ssid'])
+    if c == 'remove':
+        nets = load(NETS, [])
+        left = [n for n in nets if n['ssid'] != m['ssid']]
+        if len(left) == len(nets):
+            return dict(ok=False, msg='That network is not saved.')
+        save(NETS, left)
+        if S['ssid'] == m['ssid']:
+            S['reload'] = True
+            wake.set()
+        return dict(ok=True, msg='Removed.' + (' Hotspot Flip5-Setup opens if no other saved network is near.' if S.get('reload') else ''))
+    if c == 'hotspot-password':
+        return dict(ok=True, msg='%s  password: %s' % (AP_SSID, load(APF, {}).get('password')))
+    return dict(ok=False, msg='unknown command')
+
+
+def answer(c):
+    with c:
+        try:
+            c.settimeout(5)
+            m = json.loads(c.makefile().readline())
+            c.settimeout(60)
+            c.sendall(json.dumps(command(m)).encode())
+        except Exception as e:
+            log('control', repr(e))
+
+
+def control():
+    try:
+        os.unlink(SOCK)
+    except OSError:
+        pass
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(SOCK)
+    os.chmod(SOCK, 0o600)
+    s.listen(4)
+    while True:
+        c, _ = s.accept()
+        threading.Thread(target=answer, args=(c,), daemon=True).start()      # a search takes seconds, others need not wait
+
+
+def main():
+    for d in (ETC, RUN, LOGD):
+        os.makedirs(d, mode=0o700, exist_ok=True)
+    if not load(APF, {}).get('password'):
+        a = 'abcdefghjkmnpqrstuvwxyz23456789'
+        save(APF, dict(password='-'.join(''.join(secrets.choice(a) for _ in range(4)) for _ in range(3))))
+    sh('iw', 'reg', 'set', 'CN')
+    for f in (web, control):
+        threading.Thread(target=f, daemon=True).start()
+    while True:
+        try:
+            manager()
+        except Exception as e:
+            log('manager error', repr(e))
+            time.sleep(5)
+
+
+if __name__ == '__main__':
+    main()

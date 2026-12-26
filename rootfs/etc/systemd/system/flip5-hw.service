@@ -1,0 +1,11 @@
+[Unit]
+Description=Flip 5 extras (NFC, fold sensor, torch, sensor processor)
+After=local-fs.target flip5-modem.service flip5-feed.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/flip5-hw start
+ExecStop=/usr/local/sbin/flip5-hw stable
+TimeoutStartSec=60
+[Install]
+WantedBy=multi-user.target

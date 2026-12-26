@@ -1,0 +1,10 @@
+[Unit]
+Description=Flip 5 mobile data (5G/4G)
+After=ModemManager.service flip5-modem.service
+Wants=ModemManager.service
+[Service]
+ExecStart=/usr/local/sbin/flip5-5g run
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,59 @@
+#!/usr/bin/python3
+"""NFC reader for the Flip 5. usage: flip5-nfc status | scan [seconds]"""
+import socket,struct,sys,time,os
+s=socket.socket(16,socket.SOCK_RAW,16); s.bind((0,0)); seq=0
+A=lambda t,d: struct.pack('=HH',4+len(d),t)+d+b'\0'*(-len(d)%4)
+U=lambda t,v: A(t,struct.pack('=I',v))
+def attrs(b):
+    r={}
+    while len(b)>=4:
+        l,t=struct.unpack('=HH',b[:4])
+        if l<4: break
+        r[t&0x3fff]=b[4:l]; b=b[(l+3)&~3:]
+    return r
+def req(fam,cmd,data=b'',flags=5,ver=1):
+    global seq; seq+=1; m=struct.pack('=BBH',cmd,ver,0)+data
+    s.send(struct.pack('=IHHII',16+len(m),fam,flags,seq,0)+m); out=[]; s.settimeout(15)
+    while True:
+        b=s.recv(65536)
+        while len(b)>=16:
+            l,t,f,q,p=struct.unpack('=IHHII',b[:16]); d=b[16:l]; b=b[(l+3)&~3:]
+            if q!=seq: continue
+            if t==2:
+                e=struct.unpack('=i',d[:4])[0]
+                if e: raise OSError(-e,os.strerror(-e))
+                return out
+            if t==3: return out
+            out.append(attrs(d[4:]))
+c=req(16,3,A(2,b'nfc\0'))[0]; F=struct.unpack('=H',c[1])[0]; G=None
+for g in attrs(c[7]).values():
+    g=attrs(g)
+    if g[1]==b'events\0': G=struct.unpack('=I',g[2])[0]
+P=['?','Jewel','MIFARE','FeliCa','ISO14443-A','NFC-DEP','ISO14443-B','ISO15693']; names=lambda m:', '.join(n for i,n in enumerate(P) if m>>i&1)
+I=lambda x: int.from_bytes(x,'little')
+dev=req(F,1,flags=0x301)
+if not dev: sys.exit('no NFC chip')
+d=dev[0]; ix=I(d[1]); cmd=(sys.argv+['status'])[1]
+if cmd=='status': print(d[2].rstrip(b'\0').decode(),'powered' if d.get(12,b'\0')[0] else 'idle','| can read:',names(I(d[3]))); sys.exit()
+T=float((sys.argv+['','',''])[2] or 20); t0=time.time()
+try: req(F,2,U(1,ix)); print('chip powered up in %.1f s'%(time.time()-t0),flush=True)
+except OSError as e:
+    if e.errno!=114: raise
+d=req(F,1,flags=0x301)[0]; prot=I(d[3]); print('can read:',names(prot),flush=True); s.setsockopt(270,1,G); n=0
+try:
+    while time.time()-t0<T:
+        req(F,6,U(1,ix)+U(13,prot)); print('searching, hold a card to the back of the phone...',flush=True); found=False
+        while not found and time.time()-t0<T:
+            s.settimeout(max(.1,T-(time.time()-t0)))
+            try: b=s.recv(65536)
+            except TimeoutError: break
+            if len(b)>17 and struct.unpack('=H',b[4:6])[0]==F and b[16]==9: found=True
+        if found:
+            for t in req(F,8,U(1,ix),flags=0x301): n+=1; print('CARD',names(I(t.get(3,b''))),'ID',t.get(7,b'').hex(':') or '-',flush=True)
+            req(F,3,U(1,ix)); time.sleep(1); req(F,2,U(1,ix))  # restart so the next card is seen
+finally:
+    s.setsockopt(270,2,G)
+    for c in (7,3):                 # stop searching, then switch the chip off
+        try: req(F,c,U(1,ix))
+        except OSError: pass
+print('cards seen:',n)

@@ -1,0 +1,5 @@
+[Unit]
+Description=Flip 5 low power started well
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/flip5-lowpower stable

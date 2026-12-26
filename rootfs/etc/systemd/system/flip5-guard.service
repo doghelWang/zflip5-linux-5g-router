@@ -1,0 +1,9 @@
+[Unit]
+Description=Flip 5 always-on server guard
+RequiresMountsFor=/mnt/cache
+[Service]
+ExecStart=/usr/local/sbin/flip5-guard
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target

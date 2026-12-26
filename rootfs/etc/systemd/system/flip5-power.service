@@ -1,0 +1,10 @@
+[Unit]
+Description=Battery saver (automatic when unplugged)
+After=flip5-netd.service
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/usr/local/sbin/flip5-power run
+Restart=always
+RestartSec=20
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,97 @@
+#!/usr/bin/python3
+"""Reads the Flip 5's sensors from the sensor processor. usage: flip5-sensors [list | name ...] [-t seconds] [-f]"""
+import socket,struct,subprocess,sys,time
+KNOWN='accel gyro mag pressure ambient_light proximity hinge_angle lid_angle_fusion folding_angle folding_state_lpm sensor_temperature gravity rotv step_counter light_cct_v light_seamless ambient_light_v proximity_v accel_cal gyro_cal mag_cal device_orient auto_rotation interrupt_gyro smd tilt pickup'.split()
+UNIT={'accel':'m/s²','gyro':'rad/s','mag':'µT','pressure':'hPa','ambient_light':'lux','hinge_angle':'°','sensor_temperature':'°C','gravity':'m/s²'}
+def lookup():
+    for l in subprocess.run(['qrtr-lookup'],capture_output=True,text=True,timeout=8).stdout.splitlines():
+        p=l.split()
+        if p and p[0]=='400': return int(p[3]),int(p[4])
+    sys.exit('the sensor processor is not ready (systemctl status flip5-sensord)')
+s=socket.socket(42,socket.SOCK_DGRAM); peer=lookup(); txn=0
+def vi(n):
+    o=b''
+    while True:
+        o+=bytes([n&127|(128 if n>127 else 0)]); n>>=7
+        if not n: return o
+def fv(f,v): return vi(f<<3)+vi(v)
+def fb(f,b): return vi(f<<3|2)+vi(len(b))+b
+def f64(f,v): return vi(f<<3|1)+struct.pack('<Q',v)
+def f32(f,v): return vi(f<<3|5)+struct.pack('<I',v)
+def ffl(f,v): return vi(f<<3|5)+struct.pack('<f',v)
+def rd(b,i):
+    n=k=0
+    while True:
+        c=b[i]; i+=1; n|=(c&127)<<k; k+=7
+        if c<128: return n,i
+def dec(b):
+    i=0; r=[]
+    while i<len(b):
+        t,i=rd(b,i); w=t&7
+        if w==0: v,i=rd(b,i)
+        elif w==1: v=b[i:i+8]; i+=8
+        elif w==5: v=b[i:i+4]; i+=4
+        elif w==2: n,i=rd(b,i); v=b[i:i+n]; i+=n
+        else: raise ValueError
+        r.append((t>>3,w,v))
+    return r
+def send(uid,msg,payload):
+    global txn; txn+=1
+    p=fb(1,f64(1,uid[0])+f64(2,uid[1]))+f32(2,msg)+fb(3,fv(1,1)+fv(2,0))+fb(4,fb(2,payload))
+    d=struct.pack('<H',len(p))+p; t=b'\x01'+struct.pack('<H',len(d))+d+b'\x10\x01\x00\x01'
+    s.sendto(struct.pack('<BHHH',0,txn,0x20,len(t))+t,peer)
+def events(until):
+    while time.time()<until:
+        s.settimeout(max(.01,until-time.time()))
+        try: b,_=s.recvfrom(65536)
+        except TimeoutError: return
+        if len(b)<7 or b[0]!=4: continue
+        i=7
+        while i+3<=len(b):
+            t,n=b[i],struct.unpack('<H',b[i+1:i+3])[0]; v=b[i+3:i+3+n]; i+=3+n
+            if t!=2: continue
+            uid=None
+            for f,w,x in dec(v[2:]):
+                if f==1: q=dec(x); uid=(struct.unpack('<Q',q[0][2])[0],struct.unpack('<Q',q[1][2])[0])
+                if f==2:
+                    q={a:c for a,_,c in dec(x)}; yield uid,struct.unpack('<I',q[1])[0],q.get(3,b'')
+SUID=(0xabababababababab,)*2
+def find(names,t=2.5):
+    r={}
+    for n in names: send(SUID,512,fb(1,n.encode())+fv(3,1))
+    end=time.time()+t
+    for uid,m,p in events(end):
+        if uid==SUID and m==768:
+            q=dec(p); n=next(x for f,_,x in q if f==1).decode(); u=[tuple(struct.unpack('<Q',y[2])[0] for y in dec(x)) for f,_,x in q if f==2]
+            if u and n in names: r[n]=u[0]
+            if len(r)==len(names): break
+    return r
+def floats(p):
+    o=[]
+    for f,w,x in dec(p):
+        if w==5: o.append(struct.unpack('<f',x)[0])
+        elif w==2 and len(x)%4==0 and len(x): o+=struct.unpack('<%df'%(len(x)//4),x)
+        elif w==0: o.append(x)
+    return o
+a=sys.argv[1:]; T=3.0; follow='-f' in a
+if '-t' in a: k=a.index('-t'); T=float(a[k+1]); del a[k:k+2]
+a=[x for x in a if x!='-f']
+if a==['list']: print('\n'.join(sorted(find(KNOWN)))); sys.exit()
+want=a or ['accel','gyro','mag','pressure','ambient_light','proximity','hinge_angle','sensor_temperature']
+u=find(want); back={v:k for k,v in u.items()}; got={}
+def run(names,msg,pay,until):
+    for n in names: send(u[n],msg,pay)
+    for uid,m,p in events(until):
+        if uid not in back or m not in (769,1025): continue          # only real measurements
+        try: v=floats(p)
+        except Exception: continue
+        n=back[uid]; got[n]=v
+        if follow: print(n,[round(x,3) for x in v],UNIT.get(n,''),flush=True)
+        elif all(x in got for x in names): break
+    for n in names: send(u[n],10,b'')
+if follow: run(list(u),513,ffl(1,10.0),time.time()+T if T!=3 else time.time()+1e6)
+else:
+    run(list(u),513,ffl(1,10.0),time.time()+T)
+    left=[n for n in u if n not in got]                              # the rest only report changes
+    if left: time.sleep(.3); run(left,514,b'',time.time()+T)
+    for n in want: print('%-20s %s'%(n,'not present' if n not in u else 'ready, nothing to report' if n not in got else '%s %s'%([round(x,3) for x in got[n]],UNIT.get(n,''))))

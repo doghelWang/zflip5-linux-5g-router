@@ -1,0 +1,54 @@
+#!/usr/bin/python3
+"""flip5-usage : data used by the devices on the hotspot Flip5-5G.
+  flip5-usage           today, this month, the last days
+  flip5-usage reset     start again from zero
+  flip5-usage run       the counter itself (flip5-usage.service)"""
+import json,os,signal,sys,time
+F='/var/lib/flip5/usage.json'; R='/run/flip5-usage.json'; I='/sys/class/net/r5g0/'      # r5g0 = the one cable between hotspot and internet part; it stays when the hotspot is switched off and on
+def rd(p,d=''):
+    try: return open(p).read().strip()
+    except OSError: return d
+def put(p,o,sync=False):
+    with open(p+'.new','w') as f:
+        json.dump(o,f)
+        if sync: f.flush(); os.fsync(f.fileno())
+    os.replace(p+'.new',p)
+def load():
+    try: return json.load(open(F))
+    except Exception: return {'days':{},'seen':None}
+def now():
+    n=rd(I+'ifindex')
+    return None if not n else [rd('/proc/sys/kernel/random/boot_id')+'/'+n,int(rd(I+'statistics/rx_bytes','0')),int(rd(I+'statistics/tx_bytes','0'))]     # rx = to the devices (download), tx = from them
+def add(d,n,day):
+    """adds what came since the last look; a new cable (restart) counts from zero"""
+    if not n: return False
+    o=d['seen']; a=[n[1],n[2]] if not o or o[0]!=n[0] or n[1]<o[1] or n[2]<o[2] else [n[1]-o[1],n[2]-o[2]]
+    d['seen']=n
+    if d['days']: day=max(day,max(d['days']))          # after a start the clock can be behind until it is set from the internet
+    if a!=[0,0]: x=d['days'].setdefault(day,[0,0]); x[0]+=a[0]; x[1]+=a[1]
+    for k in sorted(d['days'])[:-400]: del d['days'][k]
+    return a!=[0,0]
+def sums(d,day):
+    if d['days']: day=max(day,max(d['days']))
+    t=d['days'].get(day,[0,0]); m=[v for k,v in d['days'].items() if k[:7]==day[:7]]
+    return dict(day=day,today=sum(t),month=sum(map(sum,m)),down=t[0],up=t[1])
+def size(b): return ('%.0f'%(b/1e6),'MB') if b<999.5e6 else ('%.1f'%(b/1e9),'GB') if b<99.95e9 else ('%.0f'%(b/1e9),'GB')
+def run():
+    d=load(); dirty=False; t0=time.monotonic(); stop=[]
+    signal.signal(signal.SIGTERM,lambda *a:stop.append(1)); signal.signal(signal.SIGHUP,lambda *a:None)
+    while 1:
+        day=time.strftime('%F'); dirty|=add(d,now(),day); put(R,sums(d,day))
+        if dirty and (stop or time.monotonic()-t0>300): put(F,d,True); dirty=False; t0=time.monotonic()
+        if stop: put(F,d,True); return
+        for _ in range(5):
+            if not stop: time.sleep(2)
+def report():
+    d=load(); d2=json.loads(json.dumps(d)); add(d2,now(),time.strftime('%F')); s=sums(d2,time.strftime('%F')); z=lambda b:' '.join(size(b))
+    print('today      : %s  (download %s, upload %s)'%(z(s['today']),z(s['down']),z(s['up']))); print('this month : %s'%z(s['month'])); print('last days  :')
+    for k in sorted(d2['days'])[-7:]: print('  %s  %s'%(k,z(sum(d2['days'][k]))))
+if __name__=='__main__':
+    a=sys.argv[1:]
+    if a==['run']: run()
+    elif a==['reset']: os.system('systemctl stop flip5-usage'); put(F,{'days':{},'seen':now()},True); os.system('systemctl start flip5-usage'); print('starting from zero')
+    elif not a: report()
+    else: print(__doc__)

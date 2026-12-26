@@ -1,0 +1,6 @@
+[Unit]
+Description=Mark the Flip 5 modem start as good after 5 minutes
+[Timer]
+OnBootSec=6min
+[Install]
+WantedBy=timers.target

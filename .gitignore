@@ -1,0 +1,12 @@
+kernel/out/
+__pycache__/
+*.img
+*.ko
+*.o
+*.bin
+*.elf
+*.mbn
+/firmware/
+networks.json
+router.json
+ap.json

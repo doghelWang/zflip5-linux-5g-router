@@ -1,0 +1,48 @@
+/dts-v1/;
+/plugin/;
+/* Flip 5 extras: NFC (NXP SN220), fold/cover magnets, torch. Pins from Samsung's dtbo, board-id 11. */
+&tlmm {
+	b5q_nfc_default: b5q-nfc-default-state {
+		irq-pins { pins = "gpio63"; function = "gpio"; drive-strength = <2>; bias-pull-down; };
+		ven-pins { pins = "gpio66"; function = "gpio"; drive-strength = <2>; bias-disable; };
+		clkreq-pins { pins = "gpio15"; function = "gpio"; drive-strength = <2>; bias-pull-down; };
+	};
+	b5q_hall_default: b5q-hall-default-state { pins = "gpio71", "gpio107"; function = "gpio"; drive-strength = <2>; bias-disable; };
+};
+&i2c_hub_0 {
+	status = "okay";
+	clock-frequency = <400000>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+	nfc@28 {
+		compatible = "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <63 1>;
+		enable-gpios = <&tlmm 66 0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&b5q_nfc_default>;
+	};
+};
+&pm8550_flash {
+	status = "okay";
+	led-0 {
+		function = "torch";
+		color = <0>;
+		led-sources = <1>, <2>;
+		led-max-microamp = <100000>;
+		flash-max-microamp = <100000>;
+		flash-max-timeout-us = <100000>;
+	};
+};
+&{/} {
+	b5q_fold: fold-sensors {
+		compatible = "gpio-keys";
+		label = "flip5-fold";
+		pinctrl-names = "default";
+		pinctrl-0 = <&b5q_hall_default>;
+		/* codes chosen so that the system never treats folding as "lid closed, go to sleep" */
+		event-fold { label = "folded"; gpios = <&tlmm 107 1>; linux,input-type = <5>; linux,code = <0x10>; debounce-interval = <50>; };
+		event-cover { label = "cover"; gpios = <&tlmm 71 1>; linux,input-type = <5>; linux,code = <0x09>; debounce-interval = <50>; };
+	};
+};

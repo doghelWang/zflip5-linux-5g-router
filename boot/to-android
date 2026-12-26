@@ -1,0 +1,4 @@
+#!/bin/sh
+[ "$(dd if=/dev/sda10 bs=13 count=1 2>/dev/null)" = "boot-recovery" ] && dd if=/dev/zero of=/dev/sda10 bs=4096 count=1 conv=notrunc 2>/dev/null
+[ "$(dd if=/dev/sda7 bs=4 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "02000000" ] && dd if=/dev/zero of=/dev/sda7 bs=4 count=1 conv=notrunc 2>/dev/null
+sync; reboot -f

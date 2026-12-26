@@ -1,0 +1,24 @@
+/dts-v1/;
+/plugin/;
+/* Switches on the mobile modem and data path on a running system only. */
+&{/soc@0/sram@14680000} {
+	ipa_modem_tables_b5q: modem-tables@28000 {
+		reg = <0x28000 0x2000>;
+	};
+};
+&rmtfs_mem {
+	compatible = "qcom,rmtfs-mem";
+	qcom,client-id = <1>;
+	qcom,vmid = <0xF>;
+};
+&ipa {
+	compatible = "samsung,b5q-ipa";
+	firmware-name = "qcom/sm8550/samsung/b5q/ipa_fws.mdt";
+	sram = <&ipa_modem_tables_b5q>;
+	status = "okay";
+};
+&remoteproc_mpss {
+	firmware-name = "qcom/sm8550/samsung/b5q/modem.mdt",
+			"qcom/sm8550/samsung/b5q/modem_dtb.mdt";
+	status = "okay";
+};

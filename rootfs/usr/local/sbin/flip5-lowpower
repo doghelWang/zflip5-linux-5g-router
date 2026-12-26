@@ -1,0 +1,18 @@
+#!/bin/bash
+# Lets memory speed and voltage rails drop when idle (releases the votes left by the bootloader). usage: flip5-lowpower start|stable|status|reset|disable
+# Safety: after 2 starts in a row that never became stable it stays off until "flip5-lowpower reset". A restart always undoes it.
+C=/var/lib/flip5/lowpower-starts; mkdir -p /var/lib/flip5; S=/sys/devices/platform
+F="$S/interconnect-*/state_synced $S/soc@0/*.interconnect/state_synced $S/soc@0/17a00000.rsc/17a00000.rsc:power-controller/state_synced"
+case "$1" in
+start)
+  n=$(cat $C 2>/dev/null || echo 0); [ "$n" -ge 2 ] && { echo "kept off after $n bad starts; run: flip5-lowpower reset"; exit 0; }
+  for i in $(seq 240); do [ -e /sys/class/net/qmapmux0.0 ] && break; sleep .5; done   # let 5G and the extras finish loading first
+  echo $((n+1)) > $C; sync
+  grep -q '^b5q_dispvote ' /proc/modules || modprobe b5q_dispvote || { echo "display vote missing, not releasing"; exit 1; }
+  for f in $F; do [ "$(cat $f)" = 0 ] && { printf 1 > $f || exit 1; }; done; echo "released" ;;
+stable) grep -q '^b5q_dispvote ' /proc/modules && { echo 0 > $C; sync; } ;;
+reset) echo 0 > $C ;;
+disable) systemctl disable flip5-lowpower.service flip5-lowpower-stable.timer; echo "off from the next restart" ;;
+status) echo "bad starts: $(cat $C 2>/dev/null)  released: $(cat $F | grep -c 1) of $(cat $F | wc -l)"; awk '/DDR Freq/{gsub(/Duration|\(ticks\):|CP|IDX:[0-9]+|count:[0-9]+/,""); split($0,a,/[ \t]+/); if(a[4]>0){t+=a[4]; n[++k]=a[3]; v[k]=a[4]}} END{for(i=1;i<=k;i++)printf "  memory %s %.1f%%\n",n[i],100*v[i]/t}' /sys/kernel/debug/qcom_stats/ddr_stats ;;
+*) sed -n 2,3p $0 ;;
+esac

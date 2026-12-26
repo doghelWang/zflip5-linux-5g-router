@@ -1,0 +1,21 @@
+#!/bin/bash
+# Extras for the Flip 5: NFC, fold sensor, torch, and the sensor processor. usage: flip5-hw start|stable|status|reset|torch 0-255
+# Safety: after 2 starts in a row that never became stable, the extras stay off until "flip5-hw reset".
+C=/var/lib/flip5/hw-starts; mkdir -p /var/lib/flip5; P=/sys/module/firmware_class/parameters/path
+adsp() { for r in /sys/class/remoteproc/*; do [ "$(cat $r/name)" = adsp ] && echo $r; done; }
+case "$1" in
+start)
+  n=$(cat $C 2>/dev/null || echo 0); [ "$n" -ge 2 ] && { echo "extras kept off after $n bad starts; run: flip5-hw reset"; exit 0; }
+  echo $((n+1)) > $C; sync
+  grep -q '^b5q_hw_ov ' /proc/modules || modprobe b5q_hw_ov || echo "NFC/fold/torch module failed"
+  grep -q "^b5q_vib " /proc/modules || modprobe b5q_vib || echo "vibration module failed"
+  A=$(adsp); [ -n "$A" ] || { echo "no sensor processor"; exit 0; }
+  if [ "$(cat $A/state)" != running ]; then
+    old=$(cat $P); echo -n /usr/lib/flip5-firmware > $P; echo start > $A/state; echo -n "$old" > $P
+  fi; echo "sensor processor: $(cat $A/state)" ;;
+stable) echo 0 > $C; sync ;;
+reset) echo 0 > $C; echo "ok, restart the phone or run: systemctl restart flip5-hw" ;;
+torch) echo "${2:-0}" > /sys/class/leds/white:torch/brightness ;;
+status) echo "bad starts: $(cat $C 2>/dev/null)"; echo "sensor processor: $(cat $(adsp)/state)"; systemctl is-active flip5-sensord; flip5-nfc status; ls /sys/class/leds; bluetoothctl show | grep Powered ;;
+*) sed -n 2,3p $0 ;;
+esac

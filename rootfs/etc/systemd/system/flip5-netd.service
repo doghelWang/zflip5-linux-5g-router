@@ -1,0 +1,11 @@
+[Unit]
+Description=Flip 5 Wi-Fi manager and setup hotspot
+After=systemd-modules-load.service dbus.service
+[Service]
+ExecStartPre=/usr/local/sbin/flip5-net-prep
+ExecStart=/usr/local/sbin/flip5-netd
+Restart=always
+RestartSec=5
+TimeoutStartSec=120
+[Install]
+WantedBy=multi-user.target

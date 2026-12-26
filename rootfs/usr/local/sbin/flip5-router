@@ -1,0 +1,221 @@
+#!/usr/bin/python3
+"""flip5-router : share the SIM's 4G/5G internet from the Flip 5.
+  flip5-router on            start now and at every boot
+  flip5-router off           stop, and stay off at boot
+  flip5-router status        state, hotspot name, connected devices, data used
+  flip5-router name NAME     change the hotspot name
+  flip5-router password PW   change the hotspot password (8-63 characters)
+  flip5-router proxy on|off  hotspot and proxy together, at once (the switch on the outer screen)
+  flip5-router idle MIN      hotspot sleeps after MIN minutes without a device (0 = never, normal 15); the proxy goes on
+  flip5-router wake          wake the sleeping hotspot (or tap Proxy on the outer screen)
+  flip5-router devices             connected devices: name, address
+  flip5-router rename 77 NAME      own name for a device (last number of its address, or its MAC); empty NAME = remove
+  flip5-router test          check the internet from inside the hotspot network
+Home Wi-Fi keeps working at the same time. Hotspot devices only reach the internet over
+the SIM, never the home network. Devices on the home Wi-Fi can use the 5G proxy instead
+(HTTP or SOCKS5, port 7890, login in /etc/flip5/router.json)."""
+import json,os,re,secrets,select,subprocess,sys,time,signal
+CF='/etc/flip5/router.json'; RUN='/run/flip5-router'; NS='router'; AP='ap0'; BR='br5g'; TUN='tun5g'; GW='192.168.60.1'
+os.environ['PATH']='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+def sh(*a,t=20):
+    try: r=subprocess.run(a,capture_output=True,text=True,timeout=t); return r.returncode,(r.stdout+r.stderr).strip()
+    except Exception as e: return 1,str(e)
+def ns(*a,**k): return sh('ip','netns','exec',NS,*a,**k)
+def cfg():
+    try: return json.load(open(CF))
+    except Exception:
+        w=lambda n:''.join(secrets.choice('abcdefghjkmnpqrstuvwxyz23456789') for _ in range(n))
+        c={'name':'Flip5-5G','password':w(12),'proxy_user':'flip5','proxy_password':w(12)}; save(c); return c
+def save(c):
+    fd=os.open(CF+'.t',os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+    with os.fdopen(fd,'w') as f: json.dump(c,f,indent=1,ensure_ascii=False)
+    os.replace(CF+'.t',CF)
+def mobile():
+    try: d=json.load(open('/run/flip5-5g.json')); return d
+    except Exception: return None
+def freq():
+    c,o=sh('iw','dev','wlan0','link'); m=re.search(r'freq: (\d+)',o)
+    if not m: c,o=sh('iw','dev','wlan0','info'); m=re.search(r'\((\d+) MHz\)',o)
+    f=int(m[1]) if m else 0; return f if f<4000 else 0      # Wi-Fi on 5 GHz: the hotspot stays on 2.4 GHz, small devices (ESP32) know nothing else
+def chan(f):
+    if 2412<=f<=2472: return 'g',(f-2407)//5
+    if 5180<=f<=5240 or 5745<=f<=5825: return 'a',(f-5000)//5
+    return 'g',6
+P={}
+def spawn(n,*a):
+    kill(n); P[n]=subprocess.Popen(a,stdout=open(RUN+'/'+n+'.log','wb'),stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL)
+def kill(n):
+    p=P.pop(n,None)
+    if p and p.poll() is None:
+        p.terminate()
+        try: p.wait(5)
+        except Exception: p.kill()
+def alive(n): return n in P and P[n].poll() is None
+def down():
+    for n in ('dnsmasq','hostapd','sing-box'): kill(n)
+    for x in ((('iw','dev',AP,'del'),('ip','link','del',BR),('ip','link','del','r5g0'),('ip','netns','del',NS))): sh(*x)
+def net_up():
+    down(); os.makedirs(RUN,exist_ok=True)
+    os.chmod(RUN,0o700)
+    os.makedirs('/etc/netns/'+NS,exist_ok=True); open('/etc/netns/%s/resolv.conf'%NS,'w').write('nameserver 223.5.5.5\n'); sh('ip','netns','add',NS); ns('ip','link','set','lo','up')
+    sh('ip','link','add',BR,'type','bridge'); sh('sysctl','-qw','net.ipv6.conf.%s.disable_ipv6=1'%BR); sh('ip','link','set',BR,'up')
+    sh('ip','link','add','r5g0','type','veth','peer','name','r5g1'); sh('ip','link','set','r5g0','master',BR,'up'); sh('ip','link','set','r5g1','netns',NS)
+    ns('sysctl','-qw','net.ipv6.conf.all.disable_ipv6=1','net.ipv4.ip_forward=1'); ns('ip','addr','add',GW+'/24','dev','r5g1'); ns('ip','link','set','r5g1','up')
+def ap_up(c):
+    kill('hostapd'); sh('iw','dev',AP,'del')
+    mac=open('/sys/class/net/wlan0/address').read().strip().split(':'); mac[0]='0a' if mac[0]!='0a' else '0e'
+    e,o=sh('iw','dev','wlan0','interface','add',AP,'type','__ap','addr',':'.join(mac))
+    if e: print('hotspot interface:',o,flush=True); return 0
+    f=freq(); hw,ch=chan(f)
+    with open(RUN+'/hostapd.conf','w') as h:
+        os.chmod(h.name,0o600)
+        h.write('interface=%s\nbridge=%s\ndriver=nl80211\nssid=%s\nutf8_ssid=1\ncountry_code=CN\nhw_mode=%s\nchannel=%d\nieee80211n=1\n%swmm_enabled=1\nauth_algs=1\nwpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_passphrase=%s\n'%(AP,BR,c['name'],hw,ch,'ieee80211ac=1\n' if hw=='a' else '',c['password']))
+    spawn('hostapd','hostapd',RUN+'/hostapd.conf')
+    for _ in range(40):
+        time.sleep(.1)
+        if not alive('hostapd') or 'AP-ENABLED' in open(RUN+'/hostapd.log',errors='replace').read(): break
+    ok=alive('hostapd'); print('hotspot','"%s" on channel %d'%(c['name'],ch) if ok else 'FAILED',flush=True); return f or 2437
+SUB='/etc/flip5/sing-box-sub.json'; RSDIR='/etc/flip5/rule-set'
+def sb_cfg(c,i):
+    inb=[{'type':'tun','tag':'tun','interface_name':TUN,'address':['172.19.60.1/30'],'mtu':1496,'auto_route':False,'stack':'gvisor'},
+         {'type':'mixed','tag':'proxy','listen':'0.0.0.0','listen_port':7890,'bind_interface':'wlan0','users':[{'username':c['proxy_user'],'password':c['proxy_password']}]},
+         {'type':'mixed','tag':'local-proxy','listen':'127.0.0.1','listen_port':7891}]
+    try: sub=json.load(open(SUB))
+    except Exception: sub=None
+    if not sub or not sub.get('proxy_tags'):
+        return {'log':{'level':'warn'},'inbounds':inb[:2],
+                'dns':{'servers':[{'type':'udp','tag':'d','server':'223.5.5.5','bind_interface':i}],'strategy':'ipv4_only'},
+                'outbounds':[{'type':'direct','tag':'5g','bind_interface':i,'domain_resolver':'d'}],
+                'route':{'rules':[{'action':'resolve','strategy':'ipv4_only'},{'ip_is_private':True,'action':'reject'}],'final':'5g','default_domain_resolver':'d'}}
+    eobs=[dict(ob,bind_interface=i) for ob in sub.get('entry_outbounds',[])]
+    cobs=list(sub.get('chain_outbounds',[])); ptags=list(sub['proxy_tags'])
+    rs=[{'tag':t,'type':'local','format':'binary','path':os.path.join(RSDIR,f)}
+        for t,f in (('geosite-private','geosite-private.srs'),('geosite-cn','geosite-cn.srs'),('geoip-cn','geoip-cn.srs'))
+        if os.path.exists(os.path.join(RSDIR,f))]
+    dr=[]
+    if sub.get('direct_domain_suffix'): dr.append({'domain_suffix':sub['direct_domain_suffix'],'server':'d-local'})
+    gs=[r['tag'] for r in rs if r['tag'].startswith('geosite-')]
+    if gs: dr.append({'rule_set':gs,'server':'d-local'})
+    rr=[{'action':'sniff'},{'protocol':'dns','action':'hijack-dns'},{'port':443,'network':'udp','action':'reject'},{'ip_is_private':True,'action':'reject'}]
+    if sub.get('direct_ips'): rr.append({'ip_cidr':sub['direct_ips'],'outbound':'5g'})
+    if sub.get('direct_domain_suffix'): rr.append({'domain_suffix':sub['direct_domain_suffix'],'outbound':'5g'})
+    if rs: rr.append({'rule_set':[r['tag'] for r in rs],'outbound':'5g'})
+    return {'log':{'level':'warn'},'experimental':{'clash_api':{'external_controller':'127.0.0.1:9095'}},'inbounds':inb,
+            'dns':{'servers':[{'type':'udp','tag':'d-local','server':'223.5.5.5','bind_interface':i},{'type':'https','tag':'d-remote','server':'1.1.1.1','detour':'proxy-out'}],'rules':dr,'final':'d-remote','strategy':'ipv4_only'},
+            'outbounds':[{'type':'selector','tag':'proxy-out','outbounds':['auto']+ptags+['5g'],'default':'auto'},{'type':'urltest','tag':'auto','outbounds':ptags,'url':'http://www.gstatic.com/generate_204','interval':'10m','tolerance':150}]+cobs+eobs+[{'type':'direct','tag':'5g','bind_interface':i,'domain_resolver':'d-local'}],
+            'route':{'rule_set':rs,'rules':rr,'final':'proxy-out','default_domain_resolver':'d-local'}}
+checked=None
+def sb_up(c,m):
+    kill('sing-box'); i=m['interface']
+    j=sb_cfg(c,i)
+    with open(RUN+'/sing-box.json','w') as f: os.chmod(f.name,0o600); json.dump(j,f,indent=1)
+    global checked
+    e,o=(0,'') if j==checked else sh('sing-box','check','-c',RUN+'/sing-box.json')
+    if not e: checked=j
+    if e: print('sing-box config:',o[-300:],flush=True); return False
+    spawn('sing-box','sing-box','run','-c',RUN+'/sing-box.json')
+    for _ in range(200):
+        time.sleep(.05)
+        if os.path.exists('/sys/class/net/'+TUN): break
+    e,o=sh('ip','link','set',TUN,'netns',NS)
+    if e: print('tunnel:',o,flush=True); return False
+    ns('ip','addr','add','172.19.60.1/30','dev',TUN); ns('ip','link','set',TUN,'up','mtu','1496'); e,o=ns('ip','route','replace','default','dev',TUN)
+    print('5G sharing','on' if not e else 'FAILED '+o,flush=True); return not e
+def dns_up():
+    spawn('dnsmasq','ip','netns','exec',NS,'dnsmasq','-k','--conf-file=/dev/null','--no-resolv','--no-hosts','--interface=r5g1','--bind-interfaces','--except-interface=lo','--server=223.5.5.5','--server=119.29.29.29','--cache-size=2000','--filter-AAAA',
+      '--dhcp-range=192.168.60.10,192.168.60.200,12h','--dhcp-option=option:router,'+GW,'--dhcp-option=option:dns-server,'+GW,'--dhcp-option=option:mtu,1496','--dhcp-leasefile='+RUN+'/leases','--dhcp-authoritative')
+ASLEEP='/run/flip5-hotspot-asleep'; WAKE='/run/flip5-hotspot-wake'
+HOLD='/run/flip5-hotspot-hold'      # flip5-netd joins a Wi-Fi on another channel: the hotspot makes room, 90 s at most
+def held():
+    try: return time.time()-os.path.getmtime(HOLD)<90
+    except OSError: return False
+def stations(): return sh('iw','dev',AP,'station','dump')[1].count('Station ')
+def awake():
+    if os.path.exists(ASLEEP): os.remove(ASLEEP)
+def run():
+    signal.signal(signal.SIGTERM,lambda *a:sys.exit(0)); c=cfg(); net_up(); dns_up(); f=0; cur=None; n=0; used=time.monotonic(); awake()
+    a,b=os.pipe(); os.set_blocking(a,False); os.set_blocking(b,False); signal.set_wakeup_fd(b); signal.signal(signal.SIGUSR1,lambda *x:None)
+    def pause(t=5):
+        if select.select([a],[],[],t)[0]:
+            try: os.read(a,64)
+            except BlockingIOError: pass
+    try:
+        while 1:
+            c=cfg()
+            if c.get('proxy') is False:
+                if alive('hostapd') or alive('sing-box'): kill('hostapd'); kill('sing-box'); sh('iw','dev',AP,'del'); print('switched off',flush=True)
+                cur=None; used=time.monotonic(); awake(); pause(); continue
+            m=mobile(); k=(m['interface'],m['since']) if m else None
+            if m and (k!=cur or not alive('sing-box')): cur=k if sb_up(c,m) else None
+            elif not m and cur: kill('sing-box'); cur=None; print('no mobile data, waiting',flush=True)
+            if held():
+                if alive('hostapd'): kill('hostapd'); sh('iw','dev',AP,'del'); print('hotspot pauses, the phone joins a Wi-Fi',flush=True)
+                used=time.monotonic(); n=0; pause(2); continue
+            if os.path.exists(WAKE): os.remove(WAKE); used=time.monotonic()
+            if alive('hostapd') and stations(): used=time.monotonic()
+            lim=float(c.get('idle_off',15))*60
+            if lim and time.monotonic()-used>lim:
+                if alive('hostapd') or not os.path.exists(ASLEEP): kill('hostapd'); sh('iw','dev',AP,'del'); open(ASLEEP,'w').close(); n=0; print('no device for %g minutes, hotspot asleep'%(lim/60),flush=True)
+            elif not alive('hostapd'): f=ap_up(c); awake()
+            else:
+                g=freq()
+                if g and f and chan(g)!=chan(f):
+                    n+=1
+                    if n>=3: print('Wi-Fi channel changed, moving hotspot',flush=True); f=ap_up(c); n=0
+                else: n=0
+            if not alive('dnsmasq'): dns_up()
+            pause(5 if m or time.monotonic()>180 else 1)     # during the start, share 5G as soon as it is there
+    finally: down(); awake()
+def status():
+    c=cfg(); on=c.get('proxy') is not False and not sh('systemctl','is-active','-q','flip5-router')[0]; m=mobile()
+    print('router    :','ON' if on else 'off','(starts at boot)' if not sh('systemctl','is-enabled','-q','flip5-router')[0] else ''); print('hotspot   :',c['name'],'/ password:',c['password'])
+    print('mobile    :',sh('flip5-5g','status')[1].replace('\n','\n            '))
+    if on:
+        print('devices   :','hotspot asleep, wake it with: flip5-router wake' if os.path.exists(ASLEEP) else stations())
+        try:
+            for l in open(RUN+'/leases'): p=l.split(); print('            ',p[2],p[3])
+        except OSError: pass
+    if m:
+        s='/sys/class/net/%s/statistics/'%m['interface']; r=lambda x:int(open(s+x).read())/1e6; print('data used : %.0f MB down, %.0f MB up since the phone started'%(r('rx_bytes'),r('tx_bytes')))
+    ip=re.search(r'inet ([\d.]+)',sh('ip','-4','addr','show','wlan0')[1])
+    if on and ip: print('5G proxy  : %s:7890  user %s  password %s'%(ip[1],c['proxy_user'],c['proxy_password']))
+def main(a):
+    if os.geteuid(): sys.exit('Please run it with sudo.')
+    x=a[0] if a else 'status'
+    if x=='run': run()
+    elif x=='on': c=cfg(); c['proxy']=True; save(c); print(sh('systemctl','enable','--now','flip5-router')[1] and '' or '',end=''); time.sleep(12); status()
+    elif x=='off': sh('systemctl','disable','--now','flip5-router',t=60); status()
+    elif x=='proxy' and a[1:] in(['on'],['off']):
+        c=cfg(); c['proxy']=a[1]=='on'; save(c)
+        if a[1]=='on' and sh('systemctl','is-active','-q','flip5-router')[0]: sh('systemctl','enable','--now','flip5-router',t=60)
+        else: sh('systemctl','kill','-s','USR1','--kill-whom=main','flip5-router')
+        print('hotspot and proxy',a[1])
+    elif x in('name','password') and len(a)==2:
+        if x=='password' and not re.fullmatch(r'[\x20-\x7e]{8,63}',a[1]): sys.exit('The password must be 8 to 63 ordinary characters.')
+        if x=='name' and ('\n' in a[1] or not 1<=len(a[1].encode())<=32): sys.exit('The name must be 1 to 32 characters.')
+        c=cfg(); c[x]=a[1]; save(c)
+        if not sh('systemctl','is-active','-q','flip5-router')[0]: sh('systemctl','restart','flip5-router',t=60)
+        print('saved')
+    elif x=='wake': open(WAKE,'w').close(); sh('systemctl','kill','-s','USR1','--kill-whom=main','flip5-router'); print('waking the hotspot')
+    elif x=='idle' and len(a)==2:
+        try: v=float(a[1]); assert 0<=v<=1440
+        except (ValueError,AssertionError): sys.exit('Minutes, 0 to 1440.')
+        c=cfg(); c['idle_off']=v; save(c); print('hotspot sleeps after %g minutes without a device'%v if v else 'hotspot never sleeps')
+    elif x=='devices' or x=='rename' and len(a)>=2:
+        L=[l.split() for l in open(RUN+'/leases') if len(l.split())>3] if os.path.exists(RUN+'/leases') else []; D='/etc/flip5/devices.json'
+        try: own=json.load(open(D))
+        except Exception: own={}
+        if x=='rename':
+            m=a[1].lower(); m=m if ':' in m else next((l[1].lower() for l in L if l[2].rsplit('.',1)[1]==m.rsplit('.',1)[-1]),None)
+            if not m: sys.exit('No device with that number. See: flip5-router devices')
+            t=' '.join(' '.join(a[2:]).split())[:40]
+            if t: own[m]=t
+            else: own.pop(m,None)
+            with open(D+'.t','w') as f: json.dump(own,f,ensure_ascii=False)
+            os.replace(D+'.t',D)
+        now=sh('iw','dev',AP,'station','dump')[1].lower()
+        for l in L: m=l[1].lower(); print('%-4s %-16s %-24s %s'%('on' if m in now else '-',l[2],own.get(m) or l[3].replace('*','(no name)'),m))
+    elif x=='test': print('ping      :',' '.join(x for x in ns('ping','-c3','-W3','223.5.5.5')[1].splitlines() if 'loss' in x)); print('cn (5g)   :',ns('curl','-4','-s','-m','15','https://myip.ipip.net')[1]); print('proxy     :',ns('curl','-4','-s','-m','15','https://ipinfo.io/json')[1].replace('\n',' '))
+    elif x=='status': status()
+    else: print(__doc__)
+main(sys.argv[1:])

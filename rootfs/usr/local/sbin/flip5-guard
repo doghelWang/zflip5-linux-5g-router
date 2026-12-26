@@ -1,0 +1,79 @@
+#!/usr/bin/python3
+"""Keeps the phone running as a server: Linux stays default, battery care, network health, start counter."""
+import glob, os, shutil, subprocess, time
+C, R = '/mnt/cache/flip5_linux', '/mnt/cache/pmos_root/etc/flip5'
+BAT, CHG = '/sys/class/power_supply/max170xx_battery/', '/sys/class/power_supply/max77705-charger/'
+def rd(p, d=None):
+    try: return open(p).read().strip()
+    except OSError: return d
+def wr(p, v):
+    try: open(p, 'w').write(str(v)); return True
+    except OSError as e: print('write', p, e, flush=True); return False
+def say(*a): print(*a, flush=True)
+def flags():
+    try:
+        with open('/dev/sda7', 'r+b', buffering=0) as f:
+            if f.read(4) != b'\x02\0\0\0': f.seek(0); f.write(b'\x02\0\0\0'); os.fsync(f.fileno()); say('start flag repaired')
+    except OSError as e: say('flag', e)
+# Battery care. Charging stops at STOP % and starts again at AGAIN %; in between the phone runs from USB. 4.35 V is the upper
+# bound in case the gauge is wrong (full would be 4.42 V). FAST = mA into the battery, IN = mA from the charger; SLOW when warm. The gauge's temperature is a placeholder (always 24.5), so heat is
+# judged from the coolest sensor on the main chip (aoss0; the PM8550 one always says 37). Charger = MAX77705, i2c 3-0069: 0xbb limit voltage, 0xb7 mode 5 charge / 4 USB only.
+STOP, AGAIN = 75, 72; HOLD = 0x13; FAST, SLOW = 2100000, 1000000; heat = warm = rest = False; told = None
+# Never draw more than the port offers: on 26 Dec 2026 a fixed 1.8 A made a 1.5 A hub port switch its 5 V off (data went on, no charging).
+# USB-C controller = i2c 3-0025: 0x0a bits 5:4 offered current (1 default, 2 1.5 A, 3 3 A), bits 2:0 = 1 cable attached, phone takes power; 0x08 bits 1:0 old-style type (2, 3 = 1.5 A charger).
+def port():
+    r = lambda a: int(subprocess.run(['i2cget', '-f', '-y', '3', '0x25', hex(a)], capture_output=True, text=True, timeout=10).stdout or '0', 16)
+    c, b = r(0x0a), r(0x08); on = rd(CHG + 'online') == '1'; plugged = c & 7 == 1
+    amps = {3: 2400000, 2: 1400000}.get(c >> 4 & 3, 1400000 if b & 3 >= 2 else 900000)
+    return on, plugged, amps if on else 500000        # start low at every plug-in, then follow the offer
+seen = None
+def reg(a, v=None):
+    r = subprocess.run(['i2cget', '-f', '-y', '3', '0x69', hex(a)] if v is None else ['i2cset', '-f', '-y', '3', '0x69', hex(a), hex(v)], capture_output=True, text=True, timeout=10)
+    if r.returncode: raise OSError(r.stderr.strip())
+    return int(r.stdout, 16) if v is None else v
+def battery():
+    global heat, warm, rest, told, seen
+    try:
+        t = next((int(rd(z + '/temp', '0')) for z in glob.glob('/sys/class/thermal/thermal_zone*') if rd(z + '/type') == 'aoss0-thermal'), 0)
+        heat = t >= 68000 or t <= 0 or (heat and t > 58000)
+        warm = t >= 52000 or (warm and t > 45000); cap = int(rd(BAT + 'capacity', '0') or 0); rest = cap >= STOP or (rest and cap > AGAIN)
+        v = reg(0xbb)
+        if v & 0x3f != HOLD: reg(0xbb, v & 0xc0 | HOLD)
+        on, plugged, amps = port(); m = reg(0xb7); want = 4 if heat or rest else 5
+        if m & 15 != want and m & 15 in (0, 4, 5): reg(0xb7, m & 0xf0 | want)
+        for f, x in (('constant_charge_current', SLOW if warm else FAST), ('input_current_limit', amps)):
+            if abs(int(rd(CHG + f, '0') or 0) - x) > 30000: wr(CHG + f, x)
+        state = (on, plugged, amps)
+        if state != seen:
+            seen = state; say('cable: ' + ('power on, taking at most %.1f A' % (amps / 1e6) if on else 'plugged in but the port gives NO POWER' if plugged else 'not plugged in'))
+            open('/run/flip5-usb.t', 'w').write('on' if on else 'nopower' if plugged else 'off'); os.replace('/run/flip5-usb.t', '/run/flip5-usb')
+        now = (heat, warm, rest, reg(0xbb) & 0x3f)
+        if now != told: told = now; say('battery: stops at %d %%, now %s %% %s uV, %s' % (STOP, cap, rd(BAT + 'voltage_now'), 'resting' if rest else 'slow, phone is warm' if warm else 'full speed'), '- TOO HOT, charging off (%d C)' % (t // 1000) if heat else '')
+    except Exception as e: say('charger', e)
+up = lambda: float(rd('/proc/uptime', '0').split()[0])
+counted = False; bad = None; restarted = 0
+while True:
+    flags()
+    cap = rd(BAT + 'capacity'); battery()
+    if cap and cap.isdigit():
+        cap = int(cap)
+        if 0 < cap <= 4 and rd(BAT + 'status') == 'Discharging' and int(rd(BAT + 'current_now', '0') or 0) < 0:
+            say('battery empty, clean shutdown'); subprocess.run(['systemctl', 'poweroff'])
+    a = (rd('/ctl/alive', '0 no') + ' no').split()
+    ok = len(a) > 1 and a[1] == 'ok' and up() - float(a[0]) < 120
+    if ok:
+        bad = None; restarted = 0
+        if not counted and up() > 90: counted = wr(C + '/bootcount', 0); say('start counted as good')
+        try:
+            for f in ('networks.json', 'ap.json', 'mac'):
+                s, d = '/etc/flip5/' + f, R + '/' + f
+                if os.path.exists(s) and rd(s) != rd(d): os.makedirs(R, 0o700, exist_ok=True); shutil.copy2(s, d)
+        except OSError as e: say('copy', e)
+    else:
+        bad = bad or time.monotonic(); t = time.monotonic() - bad
+        if t > 600 and not restarted: say('network unhealthy, restarting manager'); subprocess.run(['systemctl', 'restart', 'flip5-netd']); restarted = 1
+        if t > 1500: say('network still unhealthy, restarting phone'); subprocess.run(['systemctl', 'reboot'])
+    was = rd(CHG + 'online')
+    for _ in range(15 if was == '1' else 8):
+        time.sleep(2 if was == '1' else 4)      # looks less often on battery
+        if rd(CHG + 'online') != was: time.sleep(1); break      # plugged in or out: react at once

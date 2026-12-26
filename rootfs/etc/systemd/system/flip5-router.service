@@ -1,0 +1,11 @@
+[Unit]
+Description=Flip 5 router: share mobile internet
+After=flip5-netd.service flip5-5g.service
+Wants=flip5-5g.service
+[Service]
+ExecStart=/usr/local/sbin/flip5-router run
+Restart=always
+RestartSec=5
+KillMode=mixed
+[Install]
+WantedBy=multi-user.target
