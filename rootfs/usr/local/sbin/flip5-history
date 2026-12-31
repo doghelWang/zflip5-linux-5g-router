@@ -1,0 +1,123 @@
+#!/usr/bin/python3
+"""flip5-history : temperature and power of the phone, one line a minute.
+  flip5-history [HOURS]     summary of the last hours (24 if not given)
+  flip5-history run         the recorder itself (flip5-history.service)
+Files: /var/lib/flip5/history/YYYY-MM-DD.csv, kept for 30 days. It only reads; it never changes a setting.
+watt: from the battery; a minus means the battery is being charged. The battery's own temperature is not recorded, its sensor is a placeholder."""
+import glob,json,os,subprocess,sys,time
+D='/var/lib/flip5/history/'; B='/sys/class/power_supply/max170xx_battery/'; KEEP=30
+HEAD='time,percent,watt,chip_C,cpu_C,cpu_busy,ssh_busy,screen,cable,devices,hotspot_kB,mobile_kB,wifi,program,program_busy'
+def rd(p,d='0'):
+    try: return open(p).read().strip() or d
+    except OSError: return d
+def num(p):
+    try: return int(rd(p))
+    except ValueError: return 0
+def net(i): return num('/sys/class/net/%s/statistics/rx_bytes'%i)+num('/sys/class/net/%s/statistics/tx_bytes'%i)
+def stat(): c=[int(x) for x in rd('/proc/stat').split('\n')[0].split()[1:9]]; return sum(c),sum(c)-c[3]-c[4]
+def ssh():
+    """processor time of everything started over ssh, finished programs included"""
+    for l in rd('/sys/fs/cgroup/user.slice/cpu.stat').split('\n'):
+        if l.startswith('usage_usec'): return int(l.split()[1])/1e6
+    return 0
+def procs():
+    o={}; lit=0
+    for p in os.listdir('/proc'):
+        if not p.isdigit(): continue
+        s=rd('/proc/%s/stat'%p,'')
+        if not s: continue
+        a,b=s.rsplit(')',1); f=b.split(); o[int(p)]=(a.split('(',1)[1],(int(f[11])+int(f[12]))/100)
+        if o[int(p)][0].startswith('python3') or 'sensors' in o[int(p)][0]:
+            c=rd('/proc/%s/cmdline'%p,'').split('\0')
+            if any(x.endswith('flip5-sensors') for x in c) and 'accel' in c and '-f' in c: lit=1      # runs only while the screen is lit
+    return o,lit
+def name(p,n):
+    c=[x for x in rd('/proc/%d/cmdline'%p,'').split('\0') if x]
+    if c and ('python' in os.path.basename(c[0]) or os.path.basename(c[0]) in('sh','bash')): c=[x for x in c[1:] if x[0]!='-'] or c
+    return ''.join(q if q.isalnum() or q in '-_.' else '_' for q in (os.path.basename(c[0]) if c else n))[:24]
+# ---- life of the battery, for the Battery window. Samsung's own record (partition sda9, FactoryApp, read on 31 Dec 2026) is the starting point:
+# 691.25 full cycles on 20 Dec 2026, 94 % capacity, in use since 4 Nov 2023. The chip counted 607 % discharge from then to 31 Dec. FACTOR 2.5 = fg_resistor 5 / 2 (Samsung's driver, device tree)
+FACTOR=2.5; LIFE='/var/lib/flip5/battery-life.json'
+class Life:
+    HI,LO=4.00,3.76      # the charge between these two resting voltages is measured at every longer use; less charge than in the first weeks = less capacity
+    def __init__(s,f=LIFE,d=D):
+        s.f=f
+        try: s.j=json.load(open(f))
+        except (OSError,ValueError): s.j=dict(cycles0=691.25,date0='2026-12-20',health0=94,since='2023-11-04',pct=607,days=s.old(d),r=[],caps=[])
+        s.pc=None; s.last=None; s.q=None; s.save()
+    def old(s,d):
+        o={}
+        for f in sorted(glob.glob(d+'2*.csv')):
+            p=None
+            for l in open(f).read().split('\n')[1:]:
+                x=l.split(',')
+                if len(x)!=15: continue
+                c=int(x[1])
+                if p is not None and 0<p-c<4: o[f[-14:-4]]=o.get(f[-14:-4],0)+p-c
+                p=c
+        return o
+    def save(s):
+        with open(s.f+'.t','w') as f: json.dump(s.j,f)
+        os.replace(s.f+'.t',s.f)
+    def r(s): v=sorted(x[1] for x in s.j['r'][-15:]); return v[len(v)//2] if v else .12
+    def sample(s,t,a,v):
+        """every few seconds: ampere (minus = the battery gives), volt"""
+        L,s.last=s.last,(t,a,v)
+        if not L or not 0<t-L[0]<20: s.q=None; return
+        if abs(a-L[1])>.6:      # a jump, usually the cable: gives the inner resistance
+            r=(v-L[2])/(a-L[1])
+            if .02<r<.6: s.j['r']=(s.j['r']+[[time.strftime('%F'),round(r,3)]])[-200:]; s.save()
+        o=v-a*s.r()
+        if a>-.02: s.q=None      # charging, or running from the cable
+        elif s.q is None: s.q=[o>=s.HI+.02,0.,False]
+        elif s.q[0]:
+            if o<=s.HI: s.q[2]=True
+            if s.q[2]: s.q[1]-=a*(t-L[0])/3.6
+            if o<=s.LO: s.j['caps']=(s.j['caps']+[[time.strftime('%F'),round(s.q[1])]])[-400:]; s.q=[False,0.,False]; s.save()
+    def percent(s,c):
+        p,s.pc=s.pc,c
+        if p is not None and 0<p-c<4: d=time.strftime('%F'); s.j['pct']+=p-c; s.j['days'][d]=s.j['days'].get(d,0)+p-c; s.j['days']=dict(sorted(s.j['days'].items())[-60:]); s.save()
+def run():
+    os.makedirs(D,exist_ok=True); Z={rd(z+'/type'):z+'/temp' for z in glob.glob('/sys/class/thermal/thermal_zone*')}
+    chip=Z.get('aoss0-thermal'); cpus=[v for k,v in Z.items() if k.startswith('cpu')]
+    s0,h0,p0,a0,q0,t0=stat(),ssh(),procs()[0],net('ap0'),net('qmapmux0.0'),time.monotonic(); lits=[]; life=Life()
+    while 1:
+        w=[]; c=[]; m=[]
+        for _ in range(10):
+            time.sleep(6); amp,volt=num(B+'current_now')*FACTOR/1e6,num(B+'voltage_now')/1e6; w.append(-amp*volt); life.sample(time.monotonic(),amp,volt); c.append(num(chip)/1000 if chip else 0); m.append(max([num(x) for x in cpus[::3]] or [0])/1000)
+        life.percent(int(rd(B+'capacity')))
+        s1,h1,(p1,lit),a1,q1,t1=stat(),ssh(),procs(),net('ap0'),net('qmapmux0.0'),time.monotonic(); dt=t1-t0
+        top=max(((v[1]-p0.get(k,(0,0))[1],k,v[0]) for k,v in p1.items()),default=(0,0,'-'))
+        try: n=subprocess.run(['iw','dev','ap0','station','dump'],capture_output=True,text=True,timeout=5).stdout.count('Station ')
+        except Exception: n=0
+        F=D+time.strftime('%F')+'.csv'; new=not os.path.exists(F)
+        try:
+            with open(F,'a') as f:
+                if new: f.write(HEAD+'\n')
+                f.write('%s,%s,%.2f,%.1f,%.1f,%.1f,%.1f,%d,%s,%d,%d,%d,%d,%s,%.1f\n'%(time.strftime('%H:%M'),rd(B+'capacity'),sum(w)/len(w),max(c),max(m),100*(s1[1]-s0[1])/max(1,s1[0]-s0[0]),100*(h1-h0)/dt/8,lit,rd('/sys/class/power_supply/max77705-charger/online'),n,max(0,a1-a0)/1000,max(0,q1-q0)/1000,rd('/sys/class/net/wlan0/operstate')=='up',name(top[1],top[2]),100*top[0]/dt))
+        except OSError as e: print('cannot write:',e,flush=True)
+        if new:
+            for x in sorted(glob.glob(D+'2*.csv'))[:-KEEP]: os.unlink(x)
+        s0,h0,p0,a0,q0,t0=s1,h1,p1,a1,q1,t1
+def report(h):
+    end=time.time(); r=[]
+    for F in sorted(glob.glob(D+'2*.csv')):
+        d=os.path.basename(F)[:10]
+        for l in open(F).read().split('\n')[1:]:
+            x=l.split(',')
+            if len(x)!=15: continue
+            t=time.mktime(time.strptime(d+' '+x[0],'%Y-%m-%d %H:%M'))
+            if end-h*3600<=t<=end+60: r.append((t,x))
+    if not r: return print('nothing recorded yet')
+    f=lambda i:[float(x[i]) for _,x in r]; hot=max(r,key=lambda q:float(q[1][3])); w=[float(x[2]) for _,x in r if x[8]=='0']
+    print('%d minutes recorded, battery %s %% -> %s %%'%(len(r),r[0][1][1],r[-1][1][1])); print('chip: now %s C, average %.0f C, highest %s C at %s'%(r[-1][1][3],sum(f(3))/len(r),hot[1][3],time.strftime('%d %b %H:%M',time.localtime(hot[0]))))
+    if w: print('on battery: average %.2f W, highest minute %.2f W'%(sum(w)/len(w),max(w)))
+    print('\nhour          chip C (avg/max)   W     processor  over ssh  screen  hotspot MB  busiest program'); g={}
+    for t,x in r: g.setdefault(time.strftime('%d %b %H:00',time.localtime(t)),[]).append(x)
+    for k,v in g.items():
+        a=lambda i:sum(float(x[i]) for x in v)/len(v); p={}
+        for x in v: p[x[13]]=p.get(x[13],0)+float(x[14])
+        print('%-13s %5.0f /%4.0f %10.2f %8.0f %% %7.0f %% %5.0f %% %10.0f   %s'%(k,a(3),max(float(x[3]) for x in v),a(2),a(5),a(6),100*a(7),sum(float(x[10]) for x in v)/1000,max(p,key=p.get)))
+if sys.argv[1:]==['run']: run()
+elif sys.argv[1:] and not sys.argv[1].replace('.','',1).isdigit(): print(__doc__)
+else: report(float((sys.argv[1:] or [24])[0]))

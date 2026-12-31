@@ -1,0 +1,11 @@
+[Unit]
+Description=Records temperature and power once a minute
+After=multi-user.target
+[Service]
+ExecStart=/usr/local/sbin/flip5-history run
+Restart=always
+RestartSec=30
+Nice=10
+MemoryMax=60M
+[Install]
+WantedBy=multi-user.target

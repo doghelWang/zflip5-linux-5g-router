@@ -32,7 +32,11 @@ def reg(a, v=None):
     if r.returncode: raise OSError(r.stderr.strip())
     return int(r.stdout, 16) if v is None else v
 def battery():
-    global heat, warm, rest, told, seen
+    global heat, warm, rest, told, seen, STOP, AGAIN
+    try: q = int(__import__('json').load(open('/etc/flip5/battery.json'))['limit'])      # 75 or 90, chosen in the Battery window of the outer screen
+    except (OSError, ValueError, KeyError, TypeError): q = 75
+    q = max(60, min(90, q))
+    if q != STOP: STOP, AGAIN, rest, told = q, q - 3, False, None
     try:
         t = next((int(rd(z + '/temp', '0')) for z in glob.glob('/sys/class/thermal/thermal_zone*') if rd(z + '/type') == 'aoss0-thermal'), 0)
         heat = t >= 68000 or t <= 0 or (heat and t > 58000)

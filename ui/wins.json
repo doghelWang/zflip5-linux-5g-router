@@ -1,0 +1,292 @@
+[
+ {
+  "n": "phone",
+  "view": "call",
+  "nice": "138 0000 0000",
+  "num": "13800000000"
+ },
+ {
+  "n": "phone",
+  "view": "call",
+  "nice": "",
+  "last": "x"
+ },
+ {
+  "n": "phone",
+  "view": "call",
+  "call": {
+   "state": "incoming",
+   "who": "138 0000 0000",
+   "kind": "Incoming call"
+  }
+ },
+ {
+  "n": "phone",
+  "view": "call",
+  "call": {
+   "state": "active",
+   "who": "王老师",
+   "dur": "1:24",
+   "mute": true
+  }
+ },
+ {
+  "n": "phone",
+  "view": "call",
+  "call": {
+   "state": "active",
+   "helper": true,
+   "who": "138 0000 0000",
+   "dur": "0:24",
+   "words": [
+    "您好，请问您是哪位？",
+    "我是快递员，您的包裹到了",
+    "Please leave it at the door, thank you."
+   ]
+  }
+ },
+ {
+  "n": "phone",
+  "view": "sms",
+  "sms": [
+   {
+    "id": "1",
+    "id_who": "1",
+    "who": "小明",
+    "text": "明天下午三点见面，好吗？",
+    "at": "22:14",
+    "new": true,
+    "out": false
+   },
+   {
+    "id": "2",
+    "id_who": "2",
+    "who": "10000",
+    "text": "Your balance is 25 yuan. Thank you for using our service.",
+    "at": "30 Dec",
+    "new": false,
+    "out": false
+   }
+  ]
+ },
+ {
+  "n": "phone",
+  "view": "sms",
+  "loc": "1",
+  "sms": [
+   {
+    "id": "3",
+    "id_who": "1",
+    "who": "小明",
+    "text": "好的，明天见！",
+    "at": "22:16",
+    "out": true
+   },
+   {
+    "id": "1",
+    "id_who": "1",
+    "who": "小明",
+    "text": "明天下午三点见面，好吗？在公司门口等你，别忘了带上文件和电脑。",
+    "at": "22:14",
+    "new": true,
+    "out": false
+   }
+  ]
+ },
+ {
+  "n": "phone",
+  "view": "write",
+  "nice": "138 0000 0000",
+  "pw": "Hello, I will be there at three",
+  "vs": {
+   "s": ""
+  }
+ },
+ {
+  "n": "music",
+  "st": "playing",
+  "title": "A made-up song",
+  "artist": "Made-up singer",
+  "save": "no",
+  "pos": 83,
+  "len": 251,
+  "ear": true,
+  "vs": {
+   "s": ""
+  }
+ },
+ {
+  "n": "music",
+  "st": "off",
+  "songs": 24,
+  "vs": {
+   "s": ""
+  }
+ },
+ {
+  "n": "music",
+  "st": "playing",
+  "vs": {
+   "s": "listening",
+   "text": "",
+   "level": 0.5
+  }
+ },
+ {
+  "n": "music",
+  "bt": true,
+  "bton": true,
+  "scan": true,
+  "devs": [
+   {
+    "name": "Buds Pro",
+    "connected": true,
+    "battery": 80,
+    "line": "Tap to disconnect"
+   },
+   {
+    "name": "Old headset",
+    "connected": false,
+    "line": "saved, tap to connect"
+   }
+  ]
+ },
+ {
+  "n": "wifi",
+  "on": true,
+  "kb": "",
+  "ssid": "Home",
+  "join": "",
+  "note": "",
+  "nets": [
+   {
+    "ssid": "Home",
+    "sig": 1,
+    "sec": true,
+    "saved": true
+   },
+   {
+    "ssid": "Office 办公室",
+    "sig": 0.6,
+    "sec": true,
+    "saved": true
+   },
+   {
+    "ssid": "Cafe",
+    "sig": 0.4,
+    "sec": false
+   },
+   {
+    "ssid": "Fast",
+    "sig": 0.8,
+    "sec": true,
+    "five": true
+   }
+  ]
+ },
+ {
+  "n": "wifi",
+  "on": true,
+  "kb": "Cafe 2",
+  "pw": "hello12"
+ },
+ {
+  "n": "sound",
+  "m": "vibrate"
+ },
+ {
+  "n": "ring",
+  "now": "Bells",
+  "list": [
+   "Bells",
+   "Classic",
+   "Marimba",
+   "Soft",
+   "Off"
+  ]
+ },
+ {
+  "n": "guard",
+  "on": true,
+  "state": "watching",
+  "line": "Since 21:04, 2 alarms. Last: person, 21:40",
+  "people": true
+ },
+ {
+  "n": "answer",
+  "on": true,
+  "after": 20,
+  "line": "It asks who is calling and why. Ads are dropped, real calls go to SMS."
+ },
+ {
+  "n": "power",
+  "ask": "",
+  "go": ""
+ },
+ {
+  "n": "power",
+  "ask": "reboot",
+  "go": ""
+ },
+ {
+  "n": "qr",
+  "name": "My hotspot",
+  "pw": "made-up-word",
+  "m": [
+   "#######..#######",
+   "#.....#.##.....#",
+   "#.###.#..#.###.#",
+   "#.###.#.##.###.#",
+   "#.###.#..#.###.#",
+   "#.....#.#..#...#",
+   "#######.#.######",
+   "........##......",
+   "##.#.###..#.##.#",
+   "..##...#.##...##",
+   "#.#.####...#.#.#",
+   "#######.#..##..#",
+   "#.....#..##...##",
+   "#.###.#.#.#.#..#",
+   "#.....#..#..##.#",
+   "#######.##.#.###"
+  ]
+ },
+ {
+  "n": "details",
+  "today": "1.2 GB",
+  "month": "38 GB",
+  "rows": [
+   [
+    "Laptop",
+    "192.0.2.5"
+   ],
+   [
+    "Exit address",
+    "192.0.2.9"
+   ],
+   [
+    "5G upload",
+    "12 kB/s"
+   ],
+   [
+    "Processor",
+    "41 °C"
+   ]
+  ]
+ },
+ {
+  "n": "voice",
+  "s": "listening",
+  "text": "",
+  "level": 0.4,
+  "wake": false,
+  "newable": true
+ },
+ {
+  "n": "voice",
+  "s": "speaking",
+  "ask": "明天天气怎么样？",
+  "text": "明天多云，最高气温八度，最低两度，早上可能有小雨。出门记得带伞，多穿一件外套。",
+  "newable": true
+ }
+]

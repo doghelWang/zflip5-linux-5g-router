@@ -8,6 +8,12 @@ Turns a Samsung Galaxy Z Flip 5 (Snapdragon 8 Gen 2, board `b5q`) from Android i
 
 *Drawn by the real program, with made-up names.*
 
+## The new interface
+
+![Home, quick settings, battery, calls, messages, music, Wi-Fi and more on the outer screen](docs/images/apps.png)
+
+The outer screen now has the interface of a small phone, written in Rust: home with apps, quick settings, battery health, a page of its own for every app, and TV from your own channel list. See [docs/outer-screen.md](docs/outer-screen.md). *Drawn by the real program, with made-up data.*
+
 ## What works
 
 | | |
@@ -16,7 +22,7 @@ Turns a Samsung Galaxy Z Flip 5 (Snapdragon 8 Gen 2, board `b5q`) from Android i
 | **Hotspot** | Wi-Fi 6 on 2.4 GHz (older devices can join too), guests are kept apart from your home network, sleeps when nobody uses it |
 | **Home Wi-Fi at the same time** | 2.4 and 5 GHz (1200 Mbit/s link, about 500 Mbit/s copied), joins in 1–2 s |
 | **Outer screen** | Speeds, devices, battery, heat, hotspot switch, Wi-Fi list with keyboard, QR code for guests, turns with the phone |
-| **Always on** | Battery kept at 72–75 %, heat limits, freeze guard, rescue system, restarts by itself |
+| **Always on** | Battery kept at 75 or 90 %, shows its health and cycles, heat limits, freeze guard, rescue system, restarts by itself |
 | **Power** | About 1 W with the screen dark and the hotspot on, about 6 h on battery in mixed use |
 | **Extras** | Graphics chip, sound, vibration, torch, sensors, ultrawide camera |
 
@@ -53,6 +59,7 @@ If no known Wi-Fi is in reach, the phone opens the network `Flip5-Setup` with a 
 ## How it works
 
 - [The modem](docs/modem.md): why it stayed offline under Linux, and the fix
+- [The outer screen](docs/outer-screen.md): the interface in Rust, how to build it
 - [The router](docs/router.md): sharing 5G without NAT in the kernel
 - [5 GHz Wi-Fi](docs/wifi-5ghz.md): the wrong board file
 - [Screen, power and other findings](docs/hardware.md)
@@ -62,6 +69,7 @@ If no known Wi-Fi is in reach, the phone opens the network `Flip5-Setup` with a 
 | | |
 |---|---|
 | `boot/` | start image: init, device tree fixes, USB switch |
+| `ui/` | interface of the outer screen, in Rust |
 | `kernel/` | extra modules and `build.sh` |
 | `rootfs/` | programs and services for Ubuntu |
 | `rescue/` | small rescue system |

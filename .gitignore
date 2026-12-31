@@ -10,3 +10,5 @@ __pycache__/
 networks.json
 router.json
 ap.json
+ui/target/
+ui/shots/
