@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image
 a=sys.argv[1:]
 if '-h' in a or '--help' in a: sys.exit(__doc__)
-small='--small' in a; rot=int(a[a.index('--rotate')+1]) if '--rotate' in a else 0; names=[x for i,x in enumerate(a) if not x.startswith('-') and (i==0 or a[i-1] not in('--rotate','--light','--live'))]
+small='--small' in a; zoom=float(a[a.index('--zoom')+1]) if '--zoom' in a else 1.; rot=int(a[a.index('--rotate')+1]) if '--rotate' in a else 0; names=[x for i,x in enumerate(a) if not x.startswith('-') and (i==0 or a[i-1] not in('--rotate','--light','--live','--zoom'))]
 out=names[0] if names else time.strftime('photo-%Y%m%d-%H%M%S.jpg'); RAW='/run/flip5-photo.raw'; PW='/sys/bus/platform/devices/ac15000.cci/power/control'
 def sh(*c,t=20): return subprocess.run(c,capture_output=True,text=True,timeout=t)
 def med():
@@ -53,6 +53,7 @@ def main():
     G[::2,1::2]=r[::2,1::2];B[::2,1::2]=X[::2,1::2];R[::2,1::2]=Y[::2,1::2]; G[1::2,::2]=r[1::2,::2];R[1::2,::2]=X[1::2,::2];B[1::2,::2]=Y[1::2,::2]; del P,X,Y,Q,Z
     top=min(959.,max(60.,float(np.percentile(G,99.7))*1.05)); o*=np.array(wb,np.float32)/top; o=np.minimum(o,1); l=o@np.array([.3,.59,.11],np.float32); o=np.clip(l[...,None]+(o-l[...,None])*1.35,0,1)
     im=Image.fromarray((np.where(o<=.0031308,12.92*o,1.055*o**(1/2.4)-.055)*255+.5).astype(np.uint8))
+    if zoom>1: w_,h_=int(W/zoom),int(H/zoom); im=im.crop(((W-w_)//2,(H-h_)//2,(W+w_)//2,(H+h_)//2))
     if rot: im=im.rotate(-rot,expand=True)
     im.save(out,quality=93); print('saved',os.path.abspath(out),'%dx%d'%im.size)
 try:

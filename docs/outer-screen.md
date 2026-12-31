@@ -47,13 +47,17 @@ https://example.org/live.m3u8
 
 Only add streams that you are allowed to watch. TV over the SIM card uses mobile data; the app shows a sign for it.
 
+## Camera
+
+`flip5-ui --cam` talks to the ultrawide camera directly: live picture, 1×, 2× and 4× zoom, self-timer, a tap on the picture sets the brightness for that place, and the photos that were taken. A fast photo has 3 megapixels and is saved in about half a second; in the dark up to four pictures are put together. With `13 MP` on, `flip5-photo` takes it with the whole sensor, about 3 seconds. In the dark the live picture runs at 15 pictures a second, because the light is collected for longer. The camera is off as soon as the app is left.
+
 ## What is not included
 
 The pages for calls, messages, music, earphones, the assistant and the home guard are here, but the programs behind them are not. Their icons appear only when the program is installed.
 
 ## Numbers from the phone
 
-One picture takes about 5 to 10 ms on the processor, at up to 60 pictures a second while something moves. When nothing moves, nothing is drawn. TV in 1080p runs at 25 pictures a second in software.
+While a finger is on the glass the fast cores keep a middle speed, so that a motion does not begin with late pictures. One picture takes about 5 to 10 ms on the processor, at up to 60 pictures a second while something moves. When nothing moves, nothing is drawn. TV in 1080p runs at 25 pictures a second in software.
 
 ## Things learned
 

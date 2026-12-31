@@ -1,5 +1,5 @@
 //! The home of the phone: apps, quick switches, settings, battery. It draws and feels the finger; flip5-cover does what is asked for.
-mod apps; mod blit; mod gfx; mod icons; mod pages; mod tv;
+mod apps; mod blit; mod cam; mod gfx; mod icons; mod pages; mod tv;
 use gfx::*; use pages::*; use serde_json::{Value as J, json}; use std::io::{Read, Write}; use std::os::fd::RawFd; use std::time::Instant; use tiny_skia::Pixmap;
 struct Spring { x: f32, goal: f32, v: f32 }
 impl Spring {
@@ -153,7 +153,7 @@ impl Ui {
 struct Fast { file: Option<String>, low: String, on: bool, until: Instant }
 impl Fast {
     fn new(use_: bool) -> Self { let d = "/sys/devices/system/cpu/cpufreq/policy3"; let low = std::fs::read_to_string(format!("{d}/cpuinfo_min_freq")).unwrap_or_default().trim().to_string(); let ok = use_ && !low.is_empty();
-        if ok { unsafe { let mut c: libc::cpu_set_t = std::mem::zeroed(); for i in 3..7 { libc::CPU_SET(i, &mut c) } libc::sched_setaffinity(0, std::mem::size_of_val(&c), &c); } } let f = Fast { file: ok.then(|| format!("{d}/scaling_min_freq")), low, on: false, until: Instant::now() }; f.put(false); f }
+        if ok { unsafe { let mut c: libc::cpu_set_t = std::mem::zeroed(); for i in 3..8 { libc::CPU_SET(i, &mut c) } libc::sched_setaffinity(0, std::mem::size_of_val(&c), &c); } } let f = Fast { file: ok.then(|| format!("{d}/scaling_min_freq")), low, on: false, until: Instant::now() }; f.put(false); f }
     fn put(&self, on: bool) { if let Some(f) = &self.file { let _ = std::fs::write(f, if on { "1900000" } else { &self.low }); } }
     fn touch(&mut self) { self.until = Instant::now() + std::time::Duration::from_millis(700); if !self.on { self.on = true; self.put(true) } }
     fn rest(&mut self) { if self.on && Instant::now() > self.until { self.on = false; self.put(false) } }
@@ -164,7 +164,7 @@ fn sample() -> J { json!({"bat": 62, "plug": true, "chg": true, "w": 7.7, "left"
 fn main() {
     let a: Vec<String> = std::env::args().collect(); let arg = |n: &str| a.iter().position(|q| q == n).and_then(|i| a.get(i + 1)).cloned();
     let mut g = Gfx::new(); g.k = arg("--size").and_then(|s| s.parse().ok()).map_or(0.95, |k: f32| (k + 0.03).clamp(0.6, 1.)); g.ox = 374. * (1. - g.k); g.oy = 333. * (1. - g.k);
-    if a.iter().any(|q| q == "--tv") { let fb = raw(arg("--fb").as_deref().unwrap_or("/dev/fb0")).unwrap_or(-1); let t = arg("--touchfd").and_then(|s| s.parse().ok()).or_else(|| arg("--touch").and_then(|p| raw(&p))).unwrap_or(-1); return tv::run(&arg, g, fb, t) }
+    if a.iter().any(|q| q == "--tv" || q == "--cam") { let fb = raw(arg("--fb").as_deref().unwrap_or("/dev/fb0")).unwrap_or(-1); let t = arg("--touchfd").and_then(|s| s.parse().ok()).or_else(|| arg("--touch").and_then(|p| raw(&p))).unwrap_or(-1); return if a.iter().any(|q| q == "--cam") { cam::run(&arg, g, fb, t) } else { tv::run(&arg, g, fb, t) } }
     wall(&mut g); let w = g.p.clone(); let mut s = soft(&w); { let q = unsafe { std::slice::from_raw_parts_mut(s.data_mut().as_mut_ptr() as *mut u32, blit::N) }; blit::dim(q, 0.62); }
     // the dock and the card need the bright blur, the quick switches the dark one
     let soft_ = soft(&w); let test = arg("--fb"); let fb = raw(test.as_deref().unwrap_or("/dev/fb0")).unwrap_or(-1); let vib = if test.is_none() { vibrator() } else { None }; let n = Instant::now();

@@ -958,7 +958,7 @@ def a_call(): return (phone().get('call') or {}).get('state')
 SOC=dict(ring=((.27,.22,.08),(.64,.54,.24)),vibrate=((.12,.20,.36),(.34,.50,.80)),silent=((.20,.17,.28),(.50,.44,.68)))
 APPS=[('Assistant',a_talk,((.11,.23,.46),(.34,.55,.94)),lambda:vstart()),('Music',a_music,((.27,.12,.31),(.66,.38,.75)),go_music),
  ('Call',lambda c,x,y,s:i_phone(c,x,y,GREEN,1.15),((.07,.25,.15),(.22,.56,.36)),lambda:ph_open('call')),('SMS',lambda c,x,y,s:i_sms(c,x,y-2,(.62,.79,1),(.12,.20,.33)),((.12,.20,.33),(.33,.49,.72)),lambda:ph_open('sms')),
- ('Camera',a_cam,((.30,.21,.09),(.74,.55,.26)),lambda:cam_open()),('Earphones',lambda c,x,y,s:i_ear(c,x,y,(.55,.88,.90),1.15),((.08,.24,.26),(.26,.55,.58)),go_ear),
+ ('Camera',a_cam,((.30,.21,.09),(.74,.55,.26)),lambda:cam_new() if nu_ok() else cam_open()),('Earphones',lambda c,x,y,s:i_ear(c,x,y,(.55,.88,.90),1.15),((.08,.24,.26),(.26,.55,.58)),go_ear),
  ('Ringtone',lambda c,x,y,s:i_bell(c,x,y+2,(1,.84,.45)),((.27,.22,.08),(.64,.54,.24)),lambda:RG.update(view=True)),('Power',lambda c,x,y,s:i_power(c,x,y+2,(1,.62,.60),25),((.29,.12,.13),(.68,.35,.35)),lambda:PW.update(view=True)),
  ('Answering',lambda c,x,y,s:(i_phone(c,x-10,y+4,(.62,.79,1),.95),star(c,x+27,y-19,17,(.62,.79,1)),answering() and (c.new_path(),c.arc(x-60,y-31,8,0,6.2832),c.set_source_rgb(*GREEN),c.fill())),((.11,.19,.36),(.34,.48,.80)),lambda:AW.update(view=True)),
  ('Guard',lambda c,x,y,s:(i_shield(c,x,y,(.98,.72,.60)),guard() and (c.new_path(),c.arc(x-60,y-31,8,0,6.2832),c.set_source_rgb(*GREEN),c.fill())),((.31,.15,.12),(.72,.42,.35)),lambda:HG.update(view=True,img=None)),
@@ -1610,7 +1610,7 @@ def ag_tick(now):
     except OSError: wx().get('state')=='on' and wx_do(op='code',since=AG['since'])
 # dark screen: every window is closed, only the programs behind go on. The power button brings the window back that was there
 BK=dict(v='',t=0.)
-def win_keep(): BK.update(v='tv' if TVW['view'] else 'ag' if AG['view'] else 'wx' if WX['view'] else 'music' if MW['view'] and not MW.get('solo') and mus() else '',t=time.time())
+def win_keep(): BK.update(v='tv' if TVW['view']=='tv' else 'ag' if AG['view'] else 'wx' if WX['view'] else 'music' if MW['view'] and not MW.get('solo') and mus() else '',t=time.time())
 def win_back():
     v=BK['v'] if time.time()-BK['t']<43200 else ''; BK['v']=''
     if v=='ag': ag_open()
@@ -1626,9 +1626,10 @@ def ux_slot(who):
     if old==who: return
     if UX['up']: ux_hide()
     b=UX['back']; SLOT[old]=dict(UX); n=SLOT.pop(who,None) or dict(p=None,fd=None,back=False,felt=False,up=False,buf=b'',bad=[],flip=None,vol=0.,fresh=True); UX.clear(); UX.update(n); UX.update(who=who,back=b)
-TVW=dict(view=False); TVA=[]; SKIN={'power','guard','answer','ring','sound','music','phone','qr','wifi','details','voice'}
-def tv_open(): mus() in('playing','starting') and mus_do('pause'); TVW['view']=True
-def tvwin(c,dx=0,dy=0): c.set_source_rgb(0,0,0); c.paint(); c.translate(dx,dy); small(c); text(c,'TV',374,360,44,WHITE,True,'c')
+TVW=dict(view=False); TVA=[]; CMA=[]; SKIN={'power','guard','answer','ring','sound','music','phone','qr','wifi','details','voice'}
+def tv_open(): mus() in('playing','starting') and mus_do('pause'); TVW['view']='tv'
+def cam_new(): TVW['view']='cam'
+def tvwin(c,dx=0,dy=0): c.set_source_rgb(0,0,0); c.paint(); c.translate(dx,dy); small(c); text(c,'TV' if TVW['view']=='tv' else 'Camera',374,360,44,WHITE,True,'c')
 def nu_name():
     """the window that is open"""
     for n,d in (('cam',Q),('power',PW),('tv',TVW),('ag',AG),('wx',WX),('guard',HG),('answer',AW),('ring',RG),('sound',SO),('battery',BA),('music',MW),('phone',PH),('qr',QR),('wifi',WF),('details',DW),('voice',V)):
@@ -1759,24 +1760,24 @@ def nu_do(m):
         os.replace(BCF+'.t',BCF)
 def ux_want():
     if UX.get('who','home')=='home': return nu_ok() and (not any_view() or nu_skin())
-    if UX['who']=='tv': return TVW['view'] and not Q['view'] and not PW['view'] and len(UX['bad'])<3
+    if UX['who'] in('tv','cam'): return TVW['view']==UX['who'] and not Q['view'] and not PW['view'] and len(UX['bad'])<3
     if AG['view']: return not Q['view'] and len(UX['bad'])<3 and os.path.exists(AGB)
     return bool(UXB) and not Q['view'] and WX['view'] in('main','chat') and wx().get('state')=='on' and not WF['kb'] and len(UX['bad'])<3 and os.path.exists(UXB)
 def ux_step(now,fd):
     """True: the native part has the screen"""
-    who='tv' if TVW['view'] else 'ag' if AG['view'] else 'wx' if WX['view'] else 'home'; ux_slot(who)
+    who=TVW['view'] or ('ag' if AG['view'] else 'wx' if WX['view'] else 'home'); ux_slot(who)
     if UX['p'] and UX['fd']!=fd: ux_end(True)      # the touch glass came back as another device
     if fd is None or not ux_want():
         if UX['up']: ux_hide()
         return False
     if UX['p'] and UX['p'].poll() is not None: UX['bad']=[q for q in UX['bad'] if now-q<300]+[now]; log(who,'window ended,',UX['p'].returncode); UX.update(p=None,up=False); return False
     if not UX['p']:
-        UX['p']=subprocess.Popen([{'wx':UXB,'ag':AGB,'home':NUB,'tv':NUB}[who],'--size',str(K),'--flip',str(int(FLIP)),'--touchfd',str(fd),*{'wx':UXA,'ag':AGA,'home':NUA,'tv':['--tv',*TVA]}[who]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,pass_fds=(fd,)); UX.update(fd=fd,felt=False,who=who); os.set_blocking(UX['p'].stdout.fileno(),False); UX.update(up=False,buf=b'',flip=FLIP,fresh=True)
+        UX['p']=subprocess.Popen([{'wx':UXB,'ag':AGB,'home':NUB,'tv':NUB,'cam':NUB}[who],'--size',str(K),'--flip',str(int(FLIP)),'--touchfd',str(fd),*{'wx':UXA,'ag':AGA,'home':NUA,'tv':['--tv',*TVA],'cam':['--cam','--pics',PIC,'--busy','The home guard is using the camera. Switch the guard off first.' if guard() else 'The video call is using the camera.' if vid_call() else '',*CMA]}[who]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,pass_fds=(fd,)); UX.update(fd=fd,felt=False,who=who); os.set_blocking(UX['p'].stdout.fileno(),False); UX.update(up=False,buf=b'',flip=FLIP,fresh=True)
     if who=='home':
         if UX['fresh']: NU['sent']=''; UX['fresh']=False
         if not UX['up']: vid_off(); ux_say(flip=FLIP); nu_data(); ux_say(show=1); UX.update(up=True,flip=FLIP); SH.update(view='page',hits=[],press=None)
         else: nu_data()
-    if who=='tv' and not UX['up']: UX.update(up=True,fresh=False,flip=FLIP); SH.update(view='tv',hits=[],press=None); ux_say(flip=FLIP,wifi=wifi_state()[1]); ux_say(show=1)
+    if who in('tv','cam') and not UX['up']: UX.update(up=True,fresh=False,flip=FLIP); SH.update(view=who,hits=[],press=None); ux_say(flip=FLIP,wifi=wifi_state()[1]); ux_say(show=1)
     if not UX['up'] and who=='ag': UX.update(up=True,fresh=False,flip=FLIP); AG['said']=None; SH.update(view='ag',hits=[],press=None); ux_say(flip=FLIP); ux_say(show=1)
     if not UX['up']:
         ch=wx().get('chat') or {}; i=MEM.get('wx_in') or ch.get('id') or ''; n=next((c['name'] for c in (wx().get('chats') or [])+(wx().get('official') or []) if c['id']==i),ch.get('name','') if ch.get('id')==i else '')
@@ -1813,7 +1814,7 @@ def ux_end(force=False):
     if UX['up']: ux_hide()
     p=UX['p']; UX.update(p=None,fresh=True)
     if p:
-        try: p.stdin.close(); p.wait(.3)
+        try: p.stdin.close(); p.wait(3 if UX.get('who')=='cam' else .3)
         except Exception: p.kill(); p.wait()
         p.stdout.close()
 VM=dict(k=None,buf=b'',f='',chat='',send=False,t=0.)      # a voice message that is being spoken
@@ -1899,7 +1900,7 @@ def ux_read():
             continue
         if UX['who']=='home': nu_do(m); continue
         if o=='close': return True
-        if UX['who']=='tv': continue
+        if UX['who'] in('tv','cam'): continue
         if UX['who']=='ag':
             if o=='mic': vs_start(); AG['said']=None
             elif o=='micoff': vs_send('stop') if VS['s']=='listening' else vs_stop()
