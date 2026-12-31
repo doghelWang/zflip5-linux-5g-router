@@ -45,7 +45,13 @@ The TV app plays live streams with libmpv, as a user without rights over the pho
 https://example.org/live.m3u8
 ```
 
+Radio stations go into `/var/lib/flip5/tv/radio.m3u`, in the same form. The switch at the top changes between TV and Radio. Radio goes on when the screen is dark; it ends when you stop it, leave the app or start music.
+
 Only add streams that you are allowed to watch. TV over the SIM card uses mobile data; the app shows a sign for it.
+
+## Keyboard
+
+Messages has a Chinese keyboard with all letters or nine keys, an English one, and signs. The program that knows the words is in [`keyboard/`](../keyboard/). Without it, the keyboard types letters only.
 
 ## Camera
 
@@ -57,7 +63,7 @@ The pages for calls, messages, music, earphones, the assistant and the home guar
 
 ## Numbers from the phone
 
-While a finger is on the glass the fast cores keep a middle speed, so that a motion does not begin with late pictures. One picture takes about 5 to 10 ms on the processor, at up to 60 pictures a second while something moves. When nothing moves, nothing is drawn. TV in 1080p runs at 25 pictures a second in software.
+While a finger is on the glass the fast cores keep a middle speed, so that a motion does not begin with late pictures. One picture takes about 2 to 5 ms on the processor, at up to 60 pictures a second while something moves. `ui/swipe.py` swipes through the pages in every direction with a made-up finger: 1,392 pictures, none more than 25 ms after the one before. When nothing moves, nothing is drawn. TV in 1080p runs at 25 pictures a second in software.
 
 ## Things learned
 

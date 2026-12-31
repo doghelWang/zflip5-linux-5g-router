@@ -304,7 +304,7 @@ def bt_tap(P):
             BW['off']=''; bt_do(op='disconnect' if d['connected'] else 'connect',dev=d['mac']); return
 def i_mic(c,x,y,col):
     pen(c,col,5.5); c.set_source_rgb(*col); c.arc(x,y-14,9,3.1416,0); c.arc(x,y+2,9,0,3.1416); c.close_path(); c.fill(); c.new_path(); c.arc(x,y+1,18,.15,2.99); c.stroke(); c.move_to(x,y+19); c.line_to(x,y+28); c.move_to(x-10,y+28); c.line_to(x+10,y+28); c.stroke()
-def mus_do(*a): MW['ask']=MW.get('ask','') if a[0]=='start' and a[1:] else ''; log('music:',*a); subprocess.Popen(['/usr/local/sbin/flip5-music',*a],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); MW.update(t=time.monotonic(),want=a[0])
+def mus_do(*a): a[0] in('start','resume','next','prev') and radio_off(); MW['ask']=MW.get('ask','') if a[0]=='start' and a[1:] else ''; log('music:',*a); subprocess.Popen(['/usr/local/sbin/flip5-music',*a],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); MW.update(t=time.monotonic(),want=a[0])
 def mus_now():
     """state to show: for a moment what was asked for, until the program follows"""
     q=music(); st=q.get('state','off')
@@ -1627,7 +1627,16 @@ def ux_slot(who):
     if UX['up']: ux_hide()
     b=UX['back']; SLOT[old]=dict(UX); n=SLOT.pop(who,None) or dict(p=None,fd=None,back=False,felt=False,up=False,buf=b'',bad=[],flip=None,vol=0.,fresh=True); UX.clear(); UX.update(n); UX.update(who=who,back=b)
 TVW=dict(view=False); TVA=[]; CMA=[]; SKIN={'power','guard','answer','ring','sound','music','phone','qr','wifi','details','voice'}
-def tv_open(): mus() in('playing','starting') and mus_do('pause'); TVW['view']='tv'
+def tv_open(): mus() in('playing','starting') and not(SLOT.get('tv') or {}).get('radio') and mus_do('pause'); TVW['view']='tv'
+def radio_off():
+    """the radio that plays without its window ends"""
+    if UX.get('who')=='tv' and not TVW['view'] and UX.get('radio'): UX['radio']=False; ux_end(True)
+    q=SLOT.get('tv')
+    if q and q.get('p'):
+        SLOT.pop('tv')
+        try: q['p'].stdin.close(); q['p'].wait(.5)
+        except Exception: q['p'].kill(); q['p'].wait()
+        q['p'].stdout.close()
 def cam_new(): TVW['view']='cam'
 def tvwin(c,dx=0,dy=0): c.set_source_rgb(0,0,0); c.paint(); c.translate(dx,dy); small(c); text(c,'TV' if TVW['view']=='tv' else 'Camera',374,360,44,WHITE,True,'c')
 def nu_name():
@@ -1675,7 +1684,7 @@ def nu_win(s):
         st,q=mus_now(); x=saving(); ds=x.get('state') or ('saving' if MW.get('dl',0)>now else '')
         d.update(st=st,title=q.get('title') or '',artist=(q.get('artist') or '').split('\n')[0],note=q.get('note') or '',ask=MW.get('ask') or '',save=q.get('save') or '',pct=q.get('pct') or 0,pos=q.get('pos') or 0,len=q.get('len') or 0,songs=songs(),ear=bool(ear()),dls=ds,dlp=x.get('pos') or 0,dll=x.get('len') or SAVE,vs=nu_vs())
     elif n=='phone':
-        q=phone(); k=q.get('call') or None; d.update(view=PH['view'],num=PH['num'],nice=nice(PH['num']),last=q.get('last') or MEM.get('last') or '',text=PH['text'],q=NU.get('q',0),note=PH['note'] if now-PH['nt']<8 else '',keys=bool(PH['q']),going=bool(wxgo()),vs=nu_vs())
+        q=phone(); k=q.get('call') or None; d.update(kbcn=MEM.get('kb','cn')=='cn',kb9=bool(MEM.get('kb9')),view=PH['view'],num=PH['num'],nice=nice(PH['num']),last=q.get('last') or MEM.get('last') or '',text=PH['text'],q=NU.get('q',0),note=PH['note'] if now-PH['nt']<8 else '',keys=bool(PH['q']),going=bool(wxgo()),vs=nu_vs())
         if PH['view'] in('sms','read'): d['sms']=[dict(id=m['id'],id_who=m['who'],who=nice(m['who']),text=m['text'],at=clock_of(m['t']),out=bool(m['out']),new=bool(m.get('new')),bad=bool(m.get('bad')),busy=bool(m.get('busy'))) for m in q.get('sms') or []]
         if k:
             w_=bool(k.get('wx')); kind=('WeChat video call' if k.get('video') else 'WeChat voice call') if w_ else 'Forwarded call' if k.get('forwarded') else 'Incoming call'
@@ -1728,6 +1737,7 @@ def nu_do(m):
         elif k=='wait' and v=='answer' and 0<=i<3: nu_tap(mid_(AD[i]))
         elif k=='bt' and v=='music' and BW['view'] and i<len(bts().get('devs',[])): BW['p']=i//BR; nu_tap(mid_(bt_rows()[i%BR]))
         elif k=='net' and v=='wifi' and i<len(nets()): WF['p']=i//ROWS; WF['kb']=''; WF['join'] or nu_tap((374,152+i%ROWS*66+33))
+    elif o=='kbmode': mem(kb='cn' if m.get('cn') else 'en',kb9=bool(m.get('nine')))
     elif o=='kbclose': WF.update(kb='',text='')
     elif o=='wifi' and WF['kb'] and 8<=len(str(m.get('pw','')))<=63: WF['text']=m['pw']; wifi_join(WF['kb'],m['pw'])
     elif o=='text' and PH['view']=='write': PH['text']=str(m.get('t',''))[:480]; NU['q']=m.get('q',0); PH['note']=''
@@ -1811,6 +1821,7 @@ def ux_hide():
     UX['buf']=b''; ux_grab()
 def ux_end(force=False):
     if UX.get('who','home')=='home' and not force: return      # home stays
+    if UX.get('who')=='tv' and not force and UX.get('radio') and (NU.get('dark') or not TVW['view']): return      # radio goes on in the dark
     if UX['up']: ux_hide()
     p=UX['p']; UX.update(p=None,fresh=True)
     if p:
@@ -1900,6 +1911,8 @@ def ux_read():
             continue
         if UX['who']=='home': nu_do(m); continue
         if o=='close': return True
+        if UX['who']=='tv' and o=='radio':
+            UX['radio']=bool(m.get('on')); log('radio:','on' if m.get('on') else 'off'); m.get('on') and mus() in('playing','starting') and mus_do('pause')
         if UX['who'] in('tv','cam'): continue
         if UX['who']=='ag':
             if o=='mic': vs_start(); AG['said']=None
@@ -2578,7 +2591,7 @@ def run():
     def leave():
         nonlocal woke
         if V['view'] or Q['view'] or DW['view'] or WF['view'] or QR['view'] or PW['view'] or MW['view'] or PH['view'] or RG['view'] or SO['view'] or BA['view'] or AW['view'] or HG['view'] or WX['view'] or AG['view'] or TVW['view']: woke=time.monotonic()      # a second touch right after closing does nothing
-        vstop(); V['view']=False; DW.update(view=False,p=0); wifi_close(); QR.update(view=False,m=[],pw=''); PW.update(view=False,ask=''); MW.update(view=False,solo=False); RG['view']=False; SO['view']=False; BA['view']=False; AW['view']=False; HG['view']=False; ag_close(); wx_close(); TVW['view'] and ux_end(); TVW['view']=False; ring_hush(); vs_stop(); bt_close(); ph_close()
+        vstop(); V['view']=False; DW.update(view=False,p=0); wifi_close(); QR.update(view=False,m=[],pw=''); PW.update(view=False,ask=''); MW.update(view=False,solo=False); RG['view']=False; SO['view']=False; BA['view']=False; AW['view']=False; HG['view']=False; ag_close(); wx_close(); TVW['view'] and not(NU.get('dark') and UX.get('radio')) and ux_end(); TVW['view']=False; ring_hush(); vs_stop(); bt_close(); ph_close()
         if Q['view'] or Q['p']: Q['wx']=''; cam_close()
     NU['lv']=leave
     def rest(on):
@@ -2608,7 +2621,7 @@ def run():
             if p: fd=os.open(p,os.O_RDONLY|os.O_NONBLOCK); fcntl.ioctl(fd,0x40044590,1)   # taps must not reach the remote desktop
         if not good and now-t0>300: good=True; count(0); log('counted as a good start')
         lim=max(off,90) if WX['view'] or WF['kb'] or QR['view'] or BW['view'] else off
-        if lit and not down and now-act>lim: win_keep(); leave(); shut=True; dark()
+        if lit and not down and now-act>lim: win_keep(); NU['dark']=True; leave(); shut=True; dark(); NU['dark']=False
         elif lit:
             rot_on(); l=bri_lo if now-act>lim-8 else bri_hi
             if l!=level: bright(l); level=l
@@ -2699,7 +2712,7 @@ def run():
             for i in range(0,len(b),24):
                 q=struct.unpack('llHHi',b[i:i+24])[2:]
                 if q==(1,116,1): pkd=time.monotonic()
-                elif q==(1,116,0) and pkd: pkd=None; act=woke=time.monotonic(); lit and win_keep(); leave(); shut=lit; dark() if lit else (wake('call'),ph_open('call'),PH.update(auto=True)) if in_call() else (wake(BK['v']),win_back())      # a short press is for the screen
+                elif q==(1,116,0) and pkd: pkd=None; act=woke=time.monotonic(); lit and win_keep(); NU['dark']=lit; leave(); NU['dark']=False; shut=lit; dark() if lit else (wake('call'),ph_open('call'),PH.update(auto=True)) if in_call() else (wake(BK['v']),win_back())      # a short press is for the screen
         if UX['back'] and fd is not None and not UX['up']:      # the finger belongs to this program again: it starts anew, from where it was last
             UX['back']=False; st=None; down=False; pend=False; globals().pop('edge',None); mt_sync(fd)
             try: x,y=(struct.unpack('6i',fcntl.ioctl(fd,0x80184540+a,bytes(24)))[0] for a in(0,1))

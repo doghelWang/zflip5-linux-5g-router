@@ -1,0 +1,18 @@
+# Rime schema: all letters, for the phone; words and spelling rules of rime-ice, none of its scripts
+schema: {schema_id: p26f, name: letters, version: "1"}
+switches:
+  - {name: ascii_mode, reset: 0}
+engine:
+  processors: [speller, express_editor]
+  segmentors: [abc_segmentor, fallback_segmentor]
+  translators: [script_translator]
+  filters: [uniquifier]
+speller:
+  __include: rime_ice.schema.yaml:/speller
+  alphabet: abcdefghijklmnopqrstuvwxyz
+  initials: abcdefghijklmnopqrstuvwxyz
+translator:
+  dictionary: rime_ice
+  user_dict: rime_ice
+  prism: p26f
+  initial_quality: 1.2

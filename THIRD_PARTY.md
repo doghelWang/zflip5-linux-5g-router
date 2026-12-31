@@ -10,6 +10,8 @@ Everything in this repository is **MIT** (see `LICENSE`), except the parts below
 | `boot/init` | GPL-3.0-only | init of [postmarketOS_on_zflip5](https://github.com/Jerry-zirui/postmarketOS_on_zflip5), Copyright (C) 2026 Jerry-zirui |
 | `patches/hexagonrpc-samsung-b5q.patch` | GPL-3.0-or-later | [hexagonrpc](https://github.com/linux-msm/hexagonrpc) |
 
+The Chinese keyboard (`keyboard/`) uses [libime](https://github.com/fcitx/libime) (LGPL-2.1-or-later), [librime](https://github.com/rime/librime) (BSD-3-Clause) and the words of [rime-ice](https://github.com/iDvel/rime-ice) (GPL-3.0). `build.sh` downloads them. The two `.schema.yaml` files follow the spelling rules of rime-ice and are GPL-3.0.
+
 Full texts: `LICENSES/`.
 
 **This project would not exist without [postmarketOS_on_zflip5](https://github.com/Jerry-zirui/postmarketOS_on_zflip5) by Jerry-zirui**: the mainline kernel, its device tree and the first start on this phone are that project's work. Its files are not copied here; you download them from there.
