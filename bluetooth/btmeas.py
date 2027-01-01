@@ -1,5 +1,5 @@
 """Listens to the Bluetooth chip's own diary: how long every sound packet waits. Sends nothing. btmeas.py SECONDS"""
-import socket,struct,sys,time,subprocess,re,ctypes,os
+import socket,struct,sys,time,subprocess,re,ctypes,os,threading
 T=int(sys.argv[1]); l=ctypes.CDLL(None,use_errno=True); s=socket.socket(31,socket.SOCK_RAW,1); a=struct.pack('HHH',31,0xffff,2)
 assert l.bind(s.fileno(),a,6)==0,os.strerror(ctypes.get_errno())
 m=re.search(r'ACL (\S+) handle (\d+)',subprocess.run(['hcitool','con'],capture_output=True,text=True).stdout); mac,h=m[1],int(m[2])
@@ -22,7 +22,7 @@ while time.time()-t0<T:
                     for _ in range(min(len(q),e[2]|e[3]<<8)):
                         w=(n-q.pop(0))*1000; W.append(w); cur[2]=max(cur[2],w); cur[3]+=w>100; cur[4]+=w>200
     if len(q)>12: q=[]
-    if n-tick>=10: print(time.strftime('%T'),'%6d %8.0f ms %7d %7d   '%(cur[1],cur[2],cur[3],cur[4])+lab(),flush=True); cur=[n,0,0,0,0]; tick=n; 
+    if n-tick>=10: threading.Thread(target=lambda c=cur,z=time.strftime('%T'):print(z,'%6d %8.0f ms %7d %7d   '%(c[1],c[2],c[3],c[4])+lab(),flush=True)).start(); cur=[n,0,0,0,0]; tick=n; 
 W.sort(); k=len(W)
 if k: print('all: %d packets, median %.0f ms, 99%% under %.0f ms, worst %.0f ms, over 100 ms: %d, over 200 ms: %d'%(k,W[k//2],W[int(k*.99)],W[-1],sum(w>100 for w in W),sum(w>200 for w in W)))
 j=subprocess.run(['journalctl','--since','@%d'%t0,'--no-pager','-o','short-unix'],capture_output=True,text=True).stdout.splitlines()
