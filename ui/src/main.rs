@@ -1,5 +1,5 @@
 //! The home of the phone: apps, quick switches, settings, battery. It draws and feels the finger; flip5-cover does what is asked for.
-mod apps; mod blit; mod cam; mod gfx; mod icons; mod pages; mod pinyin; mod tv; mod web;
+mod apps; mod blit; mod cam; mod gfx; mod hls; mod icons; mod pages; mod pinyin; mod tv; mod web;
 use gfx::*; use pages::*; use serde_json::{Value as J, json}; use std::io::{Read, Write}; use std::os::fd::RawFd; use std::time::Instant; use tiny_skia::Pixmap;
 struct Spring { x: f32, goal: f32, v: f32 }
 impl Spring {
