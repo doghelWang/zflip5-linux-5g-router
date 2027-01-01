@@ -1759,6 +1759,7 @@ def nu_do(m):
     elif o=='leave': NU['leave']=True
     elif o=='endapp':      # its card was thrown away
         n=m.get('n'); log('card thrown away:',n)
+        if n=='YouTube': yt_gone()
         if n=='Music': mus() in('playing','starting','paused','waiting') and mus_do('stop')
         elif n=='TV': radio_off()
     elif o=='tap':
@@ -1816,6 +1817,7 @@ def ux_want():
 def ux_step(now,fd):
     """True: the native part has the screen"""
     if UX['up']: NU['slept']=False
+    yt_gone(1800)
     who=TVW['view'] or ('ag' if AG['view'] else 'wx' if WX['view'] and not wx_skin() else 'home'); ux_slot(who)
     if UX['p'] and UX['fd']!=fd: ux_end(True)      # the touch glass came back as another device
     if fd is None or not ux_want():
@@ -1860,17 +1862,23 @@ def ux_hide():
                 if not q: break
                 b+=q
     UX['buf']=b''; ux_grab()
+def yt_bye(p):
+    def bye():
+        try: p.stdin.close(); p.wait(6)
+        except Exception: p.kill(); p.wait()
+        p.stdout.close()
+    threading.Thread(target=bye,daemon=True).start()
+def yt_gone(after=0):
+    """the resting YouTube ends: its card was thrown away, or nobody came back"""
+    q=SLOT.get('yt')
+    if q and q.get('p') and time.monotonic()-q.get('rest',0)>=after: SLOT.pop('yt'); log('YouTube ends'); yt_bye(q['p'])
 def ux_end(force=False):
     if UX.get('who','home')=='home' and not force: return      # home stays
     if UX.get('who')=='tv' and not force and UX.get('radio') and (NU.get('dark') or not TVW['view']): return      # radio goes on in the dark
     if UX['up']: ux_hide()
+    if UX.get('who')=='yt' and not force and UX['p'] and UX['p'].poll() is None: UX['rest']=time.monotonic(); return      # it waits, frozen
     p=UX['p']; UX.update(p=None,fresh=True)
-    if p and UX.get('who')=='yt':
-        def bye():
-            try: p.stdin.close(); p.wait(6)
-            except Exception: p.kill(); p.wait()
-            p.stdout.close()
-        threading.Thread(target=bye,daemon=True).start()
+    if p and UX.get('who')=='yt': yt_bye(p)
     elif p:
         try: p.stdin.close(); p.wait(3 if UX.get('who')=='cam' else .3)
         except Exception: p.kill(); p.wait()
