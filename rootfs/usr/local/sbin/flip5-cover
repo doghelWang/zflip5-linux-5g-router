@@ -966,6 +966,7 @@ APPS=[('Assistant',a_talk,((.11,.23,.46),(.34,.55,.94)),lambda:vstart()),('Music
  ('Battery',lambda c,x,y,s:i_batt(c,x,y,s['bat'],GREEN if s['bat']>20 else AMBER),((.08,.22,.17),(.26,.56,.44)),lambda:BA.update(view=True,p=0,t=-99.)),
  ('WeChat',lambda c,x,y,s:i_wx(c,x,y-2),((.07,.34,.18),(.24,.70,.42)),lambda:go_wx()),
  ('TV',lambda c,x,y,s:text(c,'TV',x,y+14,40,WHITE,True,'c'),((.30,.12,.22),(.75,.35,.50)),lambda:tv_open()),
+ *([('English',lambda c,x,y,s:text(c,'EN',x,y+14,40,WHITE,True,'c'),((.90,.55,.20),(.91,.33,.24)),lambda:en_open())] if os.path.exists('/usr/local/share/flip5-english/lessons.json') else []),
  *([('YouTube',lambda c,x,y,s:text(c,'YT',x,y+14,40,WHITE,True,'c'),((.48,.08,.13),(.90,.30,.28)),lambda:yt_open())] if os.path.isdir('/var/lib/flip5/youtube') and os.path.exists('/usr/bin/google-chrome-stable') else []),
  ('Antigravity',lambda c,x,y,s:i_agy(c,x,y),((.13,.14,.30),(.45,.48,.92)),lambda:ag_open())]
 AP=dict(p=0)
@@ -1626,9 +1627,9 @@ def ux_slot(who):
     old=UX.get('who','home')
     if old==who: return
     if UX['up']: ux_hide()
-    NU['was']={'wx':'WeChat','ag':'Antigravity','tv':'TV','cam':'Camera','yt':'YouTube'}.get(old,'') if who=='home' and not NU.get('slept') and not WX['view'] else ''
+    NU['was']={'wx':'WeChat','ag':'Antigravity','tv':'TV','cam':'Camera','yt':'YouTube','en':'English'}.get(old,'') if who=='home' and not NU.get('slept') and not WX['view'] else ''
     b=UX['back']; SLOT[old]=dict(UX); n=SLOT.pop(who,None) or dict(p=None,fd=None,back=False,felt=False,up=False,buf=b'',bad=[],flip=None,vol=0.,fresh=True); UX.clear(); UX.update(n); UX.update(who=who,back=b)
-TVW=dict(view=False); TVA=[]; CMA=[]; YTA=[]; SKIN={'power','guard','answer','ring','sound','music','phone','qr','wifi','details','voice'}
+TVW=dict(view=False); TVA=[]; CMA=[]; YTA=[]; ENA=[]; SKIN={'power','guard','answer','ring','sound','music','phone','qr','wifi','details','voice'}
 def tv_open(): mus() in('playing','starting') and not(SLOT.get('tv') or {}).get('radio') and mus_do('pause'); TVW['view']='tv'
 def radio_off():
     """the radio that plays without its window ends"""
@@ -1640,8 +1641,9 @@ def radio_off():
         except Exception: q['p'].kill(); q['p'].wait()
         q['p'].stdout.close()
 def cam_new(): TVW['view']='cam'
+def en_open(): radio_off(); mus() in('playing','starting') and mus_do('pause'); TVW['view']='en'
 def yt_open(): radio_off(); mus() in('playing','starting') and mus_do('pause'); TVW['view']='yt'
-def tvwin(c,dx=0,dy=0): c.set_source_rgb(0,0,0); c.paint(); c.translate(dx,dy); small(c); text(c,{'tv':'TV','yt':'YouTube'}.get(TVW['view'],'Camera'),374,360,44,WHITE,True,'c')
+def tvwin(c,dx=0,dy=0): c.set_source_rgb(0,0,0); c.paint(); c.translate(dx,dy); small(c); text(c,{'tv':'TV','yt':'YouTube','en':'English'}.get(TVW['view'],'Camera'),374,360,44,WHITE,True,'c')
 def nu_name():
     """the window that is open"""
     for n,d in (('cam',Q),('power',PW),('tv',TVW),('ag',AG),('wx',WX),('guard',HG),('answer',AW),('ring',RG),('sound',SO),('battery',BA),('music',MW),('phone',PH),('qr',QR),('wifi',WF),('details',DW),('voice',V)):
@@ -1808,7 +1810,7 @@ def nu_do(m):
         os.replace(BCF+'.t',BCF)
 def ux_want():
     if UX.get('who','home')=='home': return nu_ok() and (not any_view() or nu_skin())
-    if UX['who'] in('tv','cam','yt'): return TVW['view']==UX['who'] and not Q['view'] and not PW['view'] and len(UX['bad'])<3
+    if UX['who'] in('tv','cam','yt','en'): return TVW['view']==UX['who'] and not Q['view'] and not PW['view'] and len(UX['bad'])<3
     if AG['view']: return not Q['view'] and len(UX['bad'])<3 and os.path.exists(AGB)
     return bool(UXB) and not Q['view'] and WX['view'] in('main','chat') and wx().get('state')=='on' and not WF['kb'] and len(UX['bad'])<3 and os.path.exists(UXB)
 def ux_step(now,fd):
@@ -1821,12 +1823,12 @@ def ux_step(now,fd):
         return False
     if UX['p'] and UX['p'].poll() is not None: UX['bad']=[q for q in UX['bad'] if now-q<300]+[now]; log(who,'window ended,',UX['p'].returncode); UX.update(p=None,up=False); return False
     if not UX['p']:
-        UX['p']=subprocess.Popen([{'wx':UXB,'ag':AGB,'home':NUB,'tv':NUB,'cam':NUB,'yt':NUB}[who],'--size',str(K),'--flip',str(int(FLIP)),'--touchfd',str(fd),*{'wx':UXA,'ag':AGA,'home':NUA,'tv':['--tv',*TVA],'yt':['--yt',*YTA],'cam':['--cam','--pics',PIC,'--busy','The home guard is using the camera. Switch the guard off first.' if guard() else 'The video call is using the camera.' if vid_call() else '',*CMA]}[who]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,pass_fds=(fd,)); UX.update(fd=fd,felt=False,who=who); os.set_blocking(UX['p'].stdout.fileno(),False); UX.update(up=False,buf=b'',flip=FLIP,fresh=True)
+        UX['p']=subprocess.Popen([{'wx':UXB,'ag':AGB,'home':NUB,'tv':NUB,'cam':NUB,'yt':NUB,'en':NUB}[who],'--size',str(K),'--flip',str(int(FLIP)),'--touchfd',str(fd),*{'wx':UXA,'ag':AGA,'home':NUA,'tv':['--tv',*TVA],'yt':['--yt',*YTA],'en':['--en',*ENA],'cam':['--cam','--pics',PIC,'--busy','The home guard is using the camera. Switch the guard off first.' if guard() else 'The video call is using the camera.' if vid_call() else '',*CMA]}[who]],stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,pass_fds=(fd,)); UX.update(fd=fd,felt=False,who=who); os.set_blocking(UX['p'].stdout.fileno(),False); UX.update(up=False,buf=b'',flip=FLIP,fresh=True)
     if who=='home':
         if UX['fresh']: NU['sent']=''; UX['fresh']=False
         if not UX['up']: vid_off(); ux_say(flip=FLIP); nu_data(); ux_say(show=1,was=NU.pop('was','') or ''); UX.update(up=True,flip=FLIP); SH.update(view='page',hits=[],press=None)
         else: nu_data()
-    if who in('tv','cam','yt') and not UX['up']: UX.update(up=True,fresh=False,flip=FLIP); SH.update(view=who,hits=[],press=None); ux_say(flip=FLIP,wifi=wifi_state()[1],cn=MEM.get('kb','cn')=='cn',nine=bool(MEM.get('kb9'))); ux_say(show=1)
+    if who in('tv','cam','yt','en') and not UX['up']: UX.update(up=True,fresh=False,flip=FLIP); SH.update(view=who,hits=[],press=None); ux_say(flip=FLIP,wifi=wifi_state()[1],cn=MEM.get('kb','cn')=='cn',nine=bool(MEM.get('kb9'))); ux_say(show=1)
     if not UX['up'] and who=='ag': UX.update(up=True,fresh=False,flip=FLIP); AG['said']=None; SH.update(view='ag',hits=[],press=None); ux_say(flip=FLIP); ux_say(show=1)
     if not UX['up']:
         ch=wx().get('chat') or {}; i=MEM.get('wx_in') or ch.get('id') or ''; n=next((c['name'] for c in (wx().get('chats') or [])+(wx().get('official') or []) if c['id']==i),ch.get('name','') if ch.get('id')==i else '')
@@ -1959,7 +1961,7 @@ def ux_read():
         if UX['who']=='yt' and o=='kbmode': mem(kb='cn' if m.get('cn') else 'en',kb9=bool(m.get('nine')))
         if UX['who']=='tv' and o=='radio':
             UX['radio']=bool(m.get('on')); log('radio:','on' if m.get('on') else 'off'); m.get('on') and mus() in('playing','starting') and mus_do('pause')
-        if UX['who'] in('tv','cam','yt'): continue
+        if UX['who'] in('tv','cam','yt','en'): continue
         if UX['who']=='ag':
             if o=='mic': vs_start(); AG['said']=None
             elif o=='micoff': vs_send('stop') if VS['s']=='listening' else vs_stop()
