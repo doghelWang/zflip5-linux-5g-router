@@ -24,12 +24,17 @@ pub fn clock() -> (String, String, i64) {
     let d = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][t.tm_wday as usize]; let m = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][t.tm_mon as usize];
     (format!("{:02}:{:02}", t.tm_hour, t.tm_min), format!("{d}, {} {m}", t.tm_mday), n / 60)
 }
+fn hills(v: &[(f32, f32)]) -> Path { let mut b = PathBuilder::new(); b.move_to(v[0].0, v[0].1); for q in v[1..].chunks(3) { b.cubic_to(q[0].0, q[0].1, q[1].0, q[1].1, q[2].0, q[2].1) } b.line_to(760., 740.); b.line_to(-10., 740.); b.close(); b.finish().unwrap() }
+/// dusk: the sun between layers of hills
 pub fn wall(g: &mut Gfx) {
-    let k = (g.k, g.ox, g.oy); (g.k, g.ox, g.oy) = (1., 0., 0.);
-    let r = PathBuilder::from_rect(Rect::from_xywh(0., 0., W as f32, H as f32).unwrap()); g.grad(&r, (0., 0.), (500., 720.), hex(0x1a2350), hex(0x0d0f1f));
-    g.glow(640., 90., 460., hex(0x6f5bff).a(0.75)); g.glow(90., 300., 420., hex(0x1f8fd6).a(0.65)); g.glow(560., 660., 420., hex(0xff6f91).a(0.55)); g.glow(250., 760., 330., hex(0xffb45e).a(0.40)); (g.k, g.ox, g.oy) = k;
+    let k = (g.k, g.ox, g.oy); (g.k, g.ox, g.oy) = (1., 0., 0.); let r = PathBuilder::from_rect(Rect::from_xywh(0., 0., W as f32, H as f32).unwrap()); g.grad(&r, (0., 0.), (0., 560.), hex(0x1d2a4a), hex(0xd9825e)); g.glow(585., 390., 330., hex(0xffd59a).a(0.75)); g.disc(585., 382., 46., hex(0xfff0cf));
+    for (v, a, b) in [([(-10., 420.), (130., 330.), (240., 400.), (360., 372.), (500., 340.), (600., 420.), (760., 366.)], 0x8c5a6e, 0x5b4263), ([(-10., 480.), (120., 470.), (210., 400.), (340., 452.), (480., 505.), (620., 420.), (760., 470.)], 0x584060, 0x33305a), ([(-10., 540.), (160., 480.), (300., 570.), (430., 545.), (560., 520.), (660., 570.), (760., 530.)], 0x2c2b52, 0x14172f)] { g.grad(&hills(&v), (0., 360.), (0., 700.), hex(a), hex(b)); } (g.k, g.ox, g.oy) = k;
 }
 fn tone(p: f64) -> C { hex(if p <= 15. { RED } else if p <= 30. { AMBER } else { GREEN }) }
+/// the top line: the app (a tap goes back), the time, the state
+pub fn bar(g: &mut Gfx, l: &Look, name: &str, ink: C) { if !name.is_empty() { g.icon(BACK, 40., 34., 28., ink.a(1. - 0.5 * l.at("back"))); g.text(name, 58., 43., 27., 650, ink.a(1. - 0.5 * l.at("back")), A::L, 224.); } g.text(&clock().0, 338., 43., 26., 700, ink, A::M, 100.); status(g, l, false, ink) }
+/// the strip where a finger pulls the app away
+pub fn grip(g: &mut Gfx, ink: C) { g.rr(284., 694., 180., 7., 3.5, ink) }
 /// the line at the top: signal, Wi-Fi, battery
 pub fn status(g: &mut Gfx, l: &Look, time: bool, ink: C) {
     if time { g.text(&clock().0, 36., 44., 28., 600, ink, A::L, 200.); }
@@ -44,35 +49,40 @@ pub fn status(g: &mut Gfx, l: &Look, time: bool, ink: C) {
 }
 pub fn app_look(n: &str) -> (&'static str, u32, u32) {
     match n { "Call" => (CALL, 0x3fdc84, 0x11a15a), "SMS" => (CHAT, 0x57a7ff, 0x2766f0), "Assistant" => (SPARK, 0x7c6bff, 0x3d8bff), "Camera" => (CAM, 0xffb85a, 0xf2743c), "WeChat" => (SMILE, 0x4fe07a, 0x12b04a), "Antigravity" => (PLANET, 0x7f8bff, 0x3a3fb8), "Music" => (NOTE, 0xff5fa2, 0xb23cff), "Earphones" => (HEAD, 0x27c4c9, 0x0f7fae), "Battery" => (BATT, 0x43d68a, 0x128a63),
-        "TV" => (TV, 0xff7a5c, 0xc2309a), "Settings" => (GEAR, 0x8a94ab, 0x4d566d), "Hotspot" => (SHARE, 0x5b8cff, 0x3150d8), "Wi-Fi" => (WIFI, 0x46b4ff, 0x1f6fe0), "Guard" => (SHIELD, 0xff9860, 0xe0523d), "Ringtone" => (NOTE, 0xffc74a, 0xf08a1c), "Sound" => (BELL, 0xffc74a, 0xf08a1c), "Power" => (POWER, 0xff6a75, 0xc02c4a), "Answering" => (CALL, 0x5aa0ff, 0x5b45e0), _ => (INFO, 0x8a94ab, 0x4d566d) }
+        "YouTube" => (PLAY, 0xff6a5a, 0xc9213a), "TV" => (TV, 0xff7a5c, 0xc2309a), "Settings" => (GEAR, 0x8a94ab, 0x4d566d), "Hotspot" => (SHARE, 0x5b8cff, 0x3150d8), "Wi-Fi" => (WIFI, 0x46b4ff, 0x1f6fe0), "Guard" => (SHIELD, 0xff9860, 0xe0523d), "Ringtone" => (NOTE, 0xffc74a, 0xf08a1c), "Sound" => (BELL, 0xffc74a, 0xf08a1c), "Power" => (POWER, 0xff6a75, 0xc02c4a), "Answering" => (CALL, 0x5aa0ff, 0x5b45e0), _ => (INFO, 0x8a94ab, 0x4d566d) }
 }
 fn app(g: &mut Gfx, l: &Look, n: &str, x: f32, y: f32, name: bool, id: &str) -> Hit {
-    let (i, a, b) = app_look(n); let q = 1. - 0.10 * l.at(id); let s = 104. * q; let (x0, y0) = (x - s / 2., y + 52. - s / 2.);
-    g.grad(&squircle(x0, y0, s, s, 32. * q), (x0, y0), (x0 + s, y0 + s), hex(a), hex(b)); if l.at(id) > 0. { g.rr(x0, y0, s, s, 32. * q, C(0, 0, 0, 0.22 * l.at(id))); } g.icon(i, x, y + 52., 58. * q, WHITE);
+    let (i, a, b) = app_look(n); let q = 1. - 0.10 * l.at(id); let s = if name { 96. } else { 82. } * q; let (x0, y0) = (x - s / 2., y + 52. - s / 2.);
+    g.grad(&squircle(x0, y0, s, s, 32. * q), (x0, y0), (x0 + s, y0 + s), hex(a), hex(b)); g.rr(x0 + 3., y0 + 3., s - 6., s * 0.42, 29. * q, WHITE.a(0.14)); if l.at(id) > 0. { g.rr(x0, y0, s, s, 32. * q, C(0, 0, 0, 0.22 * l.at(id))); } g.icon(i, x, y + 52., s * 0.56, WHITE);
     let c = match n { "SMS" => l.n("sms"), "WeChat" => l.n("wx"), _ => 0. } as i64; if c > 0 { let t = c.min(99).to_string(); let w = 36. + 11. * (t.len() - 1) as f32; g.rr(x + 60. - w, y - 10., w, 36., 18., hex(0xff4d5e)); g.text(&t, x + 60. - w / 2., y + 17., 24., 700, WHITE, A::M, 60.); }
     if n == "Guard" && l.b("guard") || n == "Answering" && l.b("ans") { g.rr(x + 34., y - 2., 22., 22., 11., hex(0x0d0f1f)); g.rr(x + 37., y + 1., 16., 16., 8., hex(GREEN)); }
-    if name { g.text(n, x, y + 104. + 29., 24., 500, WHITE, A::M, 180.); }
+    if name { g.text(label(n), x, y + 104. + 27., 24., 600, WHITE, A::M, 180.); }
     Hit { x: x - 80., y: y - 8., w: 160., h: if name { 148. } else { 120. }, id: id.into() }
 }
-pub const DOCK: [&str; 4] = ["Call", "SMS", "Assistant", "Camera"];
+pub const DOCK: [&str; 4] = ["Call", "SMS", "WeChat", "Assistant"];
+pub const WAVE: [&str; 6] = ["Call", "SMS", "WeChat", "Assistant", "Music", "Camera"];
 pub fn grid(d: &J) -> Vec<Vec<String>> {
     let have: Vec<&str> = d["apps"].as_array().map(|a| a.iter().filter_map(|q| q.as_str()).collect()).unwrap_or_default();
-    ["WeChat", "TV", "Music", "Antigravity", "Wi-Fi", "Hotspot", "Battery", "Settings", "Earphones", "Sound", "Ringtone", "Guard", "Answering", "Power"].iter().filter(|n| matches!(**n, "Wi-Fi" | "Hotspot" | "Settings" | "Battery") || have.contains(n)).map(|n| n.to_string()).collect::<Vec<_>>().chunks(8).map(|c| c.to_vec()).collect()
+    ["TV", "YouTube", "Music", "Camera", "Antigravity", "Wi-Fi", "Hotspot", "Battery", "Settings", "Earphones", "Sound", "Ringtone", "Guard", "Answering", "Power"].iter().filter(|n| matches!(**n, "Wi-Fi" | "Hotspot" | "Settings" | "Battery") || have.contains(n)).map(|n| n.to_string()).collect::<Vec<_>>().chunks(12).map(|c| c.to_vec()).collect()
 }
-fn col(i: usize) -> f32 { 92. + i as f32 * 188. }
-pub fn base(g: &mut Gfx, l: &Look, wall: &Pixmap, soft: &Pixmap) -> Vec<Hit> {
-    g.p.data_mut().copy_from_slice(wall.data()); status(g, l, false, WHITE); let c = clock(); g.text(&c.0, 36., 116., 80., 300, WHITE, A::L, 340.); g.text(&c.1, 40., 154., 25., 500, WHITE.a(0.85), A::L, 350.);
+pub fn base(g: &mut Gfx, l: &Look, wall: &Pixmap, soft: &Pixmap, empty: bool) -> Vec<Hit> {
+    g.p.data_mut().copy_from_slice(wall.data()); let c = clock(); let call = !l.s("call").is_empty(); g.frost(soft, 24., 566., 700., 104., 38., C(12, 13, 20, 0.62)); if !empty { bar(g, l, "", WHITE); if call { g.rr(24., 8., 250., 52., 26., hex(0x18a058)); g.icon(CALL, 54., 34., 28., WHITE); g.text("Back to the call", 76., 43., 23., 650, WHITE, A::L, 190.); return vec![Hit { x: 0., y: 0., w: 290., h: 74., id: "app|Call".into() }] } { let q: Vec<&str> = c.1.split([',', ' ']).filter(|q| !q.is_empty()).collect(); g.text(&format!("{} {} {}", &q[0][..3], q[1], &q[2][..3]), 34., 43., 25., 650, WHITE.a(0.92), A::L, 250.); } return vec![] }
+    status(g, l, false, WHITE); g.text(&c.0, 374., 250., 168., 300, WHITE, A::M, 640.); g.text(&c.1, 374., 306., 31., 600, WHITE.a(0.92), A::M, 600.); let s0 = (g.ox, g.oy); g.ox -= 191. * g.k; g.oy += 286. * g.k; let v = pill(g, l, soft); (g.ox, g.oy) = s0; v.into_iter().map(|h| Hit { x: h.x - 191., y: h.y + 286., ..h }).collect()
+}
+/// battery, or the call that goes on
+fn pill(g: &mut Gfx, l: &Look, soft: &Pixmap) -> Vec<Hit> {
     g.frost(soft, 418., 74., 294., 88., 30., C(20, 24, 40, 0.38)); let p = l.n("bat"); g.arc(464., 118., 27., 0., 360., 6., WHITE.a(0.18)); if p > 0. { g.arc(464., 118., 27., -90., -90. + 3.6 * p as f32, 6., tone(p)); } g.icon(if l.b("plug") { BOLT } else { BATT }, 464., 118., 26., WHITE);
     if !l.s("call").is_empty() { g.rr(418., 74., 294., 88., 30., hex(0x18a058)); g.icon(CALL, 464., 118., 44., WHITE); g.text(if l.s("call") == "active" || l.s("call") == "held" { "In a call" } else { "Calling…" }, 506., 111., 24., 650, WHITE, A::L, 195.); g.text("tap to return", 506., 142., 23., 500, WHITE.a(0.9), A::L, 195.);
-        g.frost(soft, 20., 516., 708., 136., 44., C(24, 28, 46, 0.42)); return vec![Hit { x: 418., y: 74., w: 294., h: 88., id: "app|Call".into() }] }
+        return vec![Hit { x: 418., y: 74., w: 294., h: 88., id: "app|Call".into() }] }
     let (w, lim) = (l.n("w"), l.n("lim")); let hm = |h: f64| if h < 1. { format!("{:.0} min", h * 60.) } else { format!("{} h {:02}", h as i64, (h.fract() * 60.) as i64) };
     let (a, b) = if l.b("chg") { ("Charging", if w > 0.3 && lim > p { format!("{lim:.0} % in {}", hm((lim - p) * 0.134 / w)) } else { format!("{w:.1} W") }) } else if l.b("plug") { ("On the cable", format!("stays below {lim:.0} %")) } else { ("Battery", format!("{} left", hm(l.n("left")))) };
     g.text(a, 506., 111., 24., 650, WHITE, A::L, 195.); g.text(&b, 506., 142., 23., 500, WHITE.a(0.8), A::L, 195.);
-    g.frost(soft, 20., 516., 708., 136., 44., C(24, 28, 46, 0.42)); vec![Hit { x: 418., y: 74., w: 294., h: 88., id: "app|Battery".into() }]
+    vec![Hit { x: 418., y: 74., w: 294., h: 88., id: "app|Battery".into() }]
 }
-pub fn dots(g: &mut Gfx, n: usize, at: f32) { for i in 0..n { let o = (1. - (at - i as f32).abs()).clamp(0., 1.); let w = 10. + 14. * o; g.rr(374. + (i as f32 - (n as f32 - 1.) / 2.) * 30. - w / 2., 499., w, 10., 5., WHITE.a(0.4 + 0.6 * o)); } }
-pub fn icons(g: &mut Gfx, l: &Look, a: &[String]) -> Vec<Hit> { a.iter().enumerate().map(|(i, n)| app(g, l, n, col(i % 4), 182. + (i / 4) as f32 * 158., true, &format!("app|{n}"))).collect() }
-pub fn dock(g: &mut Gfx, l: &Look) -> Vec<Hit> { let have = |n: &str| l.d["apps"].as_array().is_some_and(|a| a.iter().any(|q| q == n)); DOCK.iter().enumerate().filter(|(_, n)| have(n)).map(|(i, n)| app(g, l, n, col(i), 532., false, &format!("app|{n}"))).collect() }
+pub fn dots(g: &mut Gfx, n: usize, at: f32) { for i in 0..n { let o = (1. - (at - i as f32).abs()).clamp(0., 1.); let w = 10. + 14. * o; g.rr(374. + (i as f32 - (n as f32 - 1.) / 2.) * 30. - w / 2., 541., w, 10., 5., WHITE.a(0.4 + 0.6 * o)); } }
+pub fn icons(g: &mut Gfx, l: &Look, a: &[String]) -> Vec<Hit> { a.iter().enumerate().map(|(i, n)| app(g, l, n, 106. + (i % 4) as f32 * 179., 78. + (i / 4) as f32 * 152., true, &format!("app|{n}"))).collect() }
+pub fn dock(g: &mut Gfx, l: &Look) -> Vec<Hit> { let have = |n: &str| l.d["apps"].as_array().is_some_and(|a| a.iter().any(|q| q == n)); let mut v: Vec<Hit> = DOCK.iter().filter(|n| have(n)).enumerate().map(|(i, n)| { let mut h = app(g, l, n, 104. + i as f32 * 134., 566., false, &format!("app|{n}")); (h.x, h.y, h.w, h.h) = (37. + i as f32 * 134., 560., 134., 112.); h }).collect();
+    let q = l.at("apps|"); for a in 0..9 { g.disc(618. + (a % 3) as f32 * 22., 596. + (a / 3) as f32 * 22., 6.5 - 1.5 * q, WHITE.a(1. - 0.3 * q)) } v.push(Hit { x: 573., y: 560., w: 150., h: 112., id: "apps|".into() }); grip(g, WHITE.a(0.85)); v }
 fn tile(g: &mut Gfx, l: &Look, i: &str, t: &str, s: &str, x: f32, y: f32, on: bool, id: &str, v: &mut Vec<Hit>) {
     let (a, b) = (format!("sw|{id}"), format!("app|{id}")); let q = l.at(&a).max(l.at(&b)); let (bg, f) = if on { (hex(BLUEL), hex(INK)) } else { (WHITE.a(0.12), WHITE) };
     g.rr(x + 4. * q, y + 3. * q, 344. - 8. * q, 98. - 6. * q, 36., bg); g.rr(x + 13., y + 13., 72., 72., 36., if on { hex(0x2453b8) } else { WHITE.a(0.12) }); g.icon(i, x + 49., y + 49., 40., WHITE);
@@ -92,11 +102,11 @@ pub fn shade(g: &mut Gfx, l: &Look) -> Vec<Hit> {
     if id.is_empty() { g.text("No new messages", 374., 626., 24., 500, WHITE.a(0.55), A::M, 500.); } else { g.rr(24., 582., 700., 76., 30., WHITE.a(0.12 + 0.1 * l.at(id))); g.rr(38., 594., 52., 52., 26., hex(c)); g.icon(i, 64., 620., 32., WHITE); g.text(&t, 106., 615., 24., 650, WHITE, A::L, 560.); g.text(&s, 106., 645., 23., 500, WHITE.a(0.8), A::L, 590.); v.push(Hit { x: 24., y: 582., w: 700., h: 76., id: id.into() }); } v
 }
 fn card(g: &mut Gfx, x: f32, y: f32, w: f32, h: f32) { g.rr(x, y, w, h, 32., hex(CARD)); }
-pub const TOP: f32 = 128.;
+pub const TOP: f32 = 76.;
 /// status line, arrow and name of a page; what is scrolled ends below it
 pub fn head(g: &mut Gfx, l: &Look, t: &str) -> Vec<Hit> {
     let k = g.t(); let (w, h) = (g.p.width() as f32, TOP * g.k + g.oy); let _ = k; let mut q = Paint::default(); q.set_color_rgba8(DARK.0, DARK.1, DARK.2, 255); g.p.fill_rect(Rect::from_xywh(0., 0., w, h).unwrap(), &q, Transform::identity(), None);
-    status(g, l, true, WHITE); g.rr(20., 66., 58., 54., 27., WHITE.a(0.10 + 0.12 * l.at("back"))); g.icon(BACK, 47., 93., 34., WHITE); g.text(t, 98., 106., 38., 650, WHITE, A::L, 560.); vec![Hit { x: 0., y: 56., w: 330., h: 74., id: "back".into() }]
+    bar(g, l, t, WHITE); vec![Hit { x: 0., y: 0., w: 300., h: 76., id: "back".into() }]
 }
 pub fn title(p: Page) -> &'static str { match p { Page::Settings => "Settings", Page::Battery => "Battery", Page::Hotspot => "Hotspot", Page::Win => "" } }
 enum K { Go, Sw(bool), Info(String) }
@@ -122,7 +132,7 @@ pub fn body(g: &mut Gfx, l: &Look, p: Page) -> (Pixmap, Vec<Hit>) {
     }
 }
 fn battery(g: &mut Gfx, l: &Look) -> (Pixmap, Vec<Hit>) {
-    let tall = ((TOP + 640.) * g.k + g.oy) as u32; let old = g.blank(W, tall); g.p.fill(Color::from_rgba8(DARK.0, DARK.1, DARK.2, 255)); let mut v = vec![]; let p = l.n("bat"); let c = tone(p); let y = TOP + 6.;
+    let tall = ((TOP + 660.) * g.k + g.oy) as u32; let old = g.blank(W, tall); g.p.fill(Color::from_rgba8(DARK.0, DARK.1, DARK.2, 255)); let mut v = vec![]; let p = l.n("bat"); let c = tone(p); let y = TOP + 6.;
     card(g, 20., y, 274., 262.); g.arc(157., y + 118., 86., 130., 410., 18., WHITE.a(0.10)); if p > 0. { g.arc(157., y + 118., 86., 130., 130. + 2.8 * p as f32, 18., c); } g.text(&format!("{p:.0}"), 157., y + 140., 72., 600, WHITE, A::M, 200.); g.text("%", 157., y + 178., 26., 500, WHITE.a(0.7), A::M, 100.);
     let w = l.n("w"); g.text(&if l.b("chg") { format!("Charging, {w:.1} W") } else if l.b("plug") { "On the cable".into() } else { format!("Uses {:.1} W", -w.min(0.)) }, 157., y + 240., 24., 500, if l.b("chg") { hex(GREEN) } else { WHITE.a(0.8) }, A::M, 256.);
     let h = &l.d["hl"]; let lv = h["lv"].as_i64().unwrap_or(-1); let (t, k) = match lv { 0 => ("Healthy", GREEN), 1 => ("Getting weak", AMBER), 2 => ("Weak", 0xff8540), 3 => ("Worn out", RED), _ => ("Not known yet", 0x8a94ab) };
@@ -137,3 +147,10 @@ fn battery(g: &mut Gfx, l: &Look) -> (Pixmap, Vec<Hit>) {
 }
 pub fn note(g: &mut Gfx, i: &str, t: &str, s: &str) { g.clear(); g.rr(84., 24., 580., 96., 40., C(38, 43, 60, 0.98)); g.icon(i, 136., 72., 44., hex(BLUEL)); g.text(t, 178., if s.is_empty() { 82. } else { 66. }, 28., 650, WHITE, A::L, 460.); if !s.is_empty() { g.text(s, 178., 98., 23., 500, WHITE.a(0.75), A::L, 460.); } }
 pub fn volume(g: &mut Gfx, v: f32) { g.clear(); g.rr(84., 24., 580., 84., 42., C(38, 43, 60, 0.98)); g.icon(if v > 0. { VOL } else { MUTE }, 132., 66., 40., WHITE); g.rr(176., 58., 450., 16., 8., WHITE.a(0.2)); if v > 0. { g.rr(176., 58., 450. * v, 16., 8., hex(BLUEL)); } }
+
+/// the row that rises under the finger; x = where the finger is, a = how far it is up
+pub fn wave(g: &mut Gfx, x: f32, a: f32, names: &[&str], sel: Option<usize>) { g.clear(); let top = |q: f32| 574. - 150. * a * (-((q - x) / 190.).powi(2)).exp() + 190. * (1. - a); let mut b = PathBuilder::new(); b.move_to(-30., 780.); let mut q = -30.; while q <= 780. { b.line_to(q, top(q) - 34.); q += 12. } b.line_to(780., 780.); b.close(); g.fill(&b.finish().unwrap(), C(16, 17, 23, 0.985)); let n = names.len() as f32;
+    for (i, m) in names.iter().enumerate() { let c = 374. + (i as f32 - (n - 1.) / 2.) * (640. / n.max(1.)).min(130.); let near = a * (-((c - x) / 120.).powi(2)).exp(); let s = 74. + 34. * near; let y = top(c) + 42.; let (ic, d, e) = app_look(m); g.grad(&squircle(c - s / 2., y - s / 2., s, s, s * 0.33), (c, y - s / 2.), (c, y + s / 2.), hex(d), hex(e)); g.icon(ic, c, y, s * 0.56, WHITE); if sel == Some(i) { let w = if *m == "Assistant" { 170. } else { 150. }; g.rr(c - w / 2., y - s / 2. - 62., w, 48., 24., WHITE); g.text(label(m), c, y - s / 2. - 29., 26., 700, hex(0x1b1c20), A::M, w); } } grip(g, WHITE.a(0.85)); }
+/// a notice below the app
+pub fn strip(g: &mut Gfx, i: &str, c: u32, t: &str, s: &str) { g.clear(); g.disc(66., 673., 25., hex(c)); g.icon(i, 66., 673., 30., WHITE); let w = g.text(t, 106., 682., 25., 700, WHITE, A::L, 210.); g.text(s, 106. + w / g.k + 16., 682., 24., 500, WHITE.a(0.78), A::L, 580. - w / g.k); }
+pub fn label(n: &str) -> &str { if n == "SMS" { "Messages" } else { n } }

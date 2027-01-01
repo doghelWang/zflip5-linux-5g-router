@@ -12,7 +12,7 @@ Turns a Samsung Galaxy Z Flip 5 (Snapdragon 8 Gen 2, board `b5q`) from Android i
 
 ![Home, quick settings, battery, calls, messages, music, Wi-Fi and more on the outer screen](docs/images/apps.png)
 
-The outer screen now has the interface of a small phone, written in Rust: home with apps, quick settings, battery health, a page of its own for every app, a Chinese keyboard, and TV and radio from your own channel list. See [docs/outer-screen.md](docs/outer-screen.md). *Drawn by the real program, with made-up data.*
+The outer screen now has the interface of a small phone, written in Rust: open apps as cards to swipe through, a row of apps that rises under the finger, quick settings, battery health, a page of its own for every app, a Chinese keyboard, and TV and radio from your own channel list. See [docs/outer-screen.md](docs/outer-screen.md). *Drawn by the real program, with made-up data.*
 
 ## What works
 

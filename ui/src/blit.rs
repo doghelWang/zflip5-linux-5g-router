@@ -37,3 +37,13 @@ pub fn turn(o: &mut [u32], s: &[u32], flip: bool) {
         else { for x in bx..w.min(bx + 16) { o[(w - 1 - x) * 736 + a] = 0 } }
     } } }
 }
+
+/// what is on the glass, turned back
+pub fn unturn(o: &mut [u32], s: &[u32], flip: bool) { let w = W as usize; let c = |p: u32| (p & 0xff00) | (p >> 16 & 255) | (p & 255) << 16 | 0xff000000; for y in 0..H as usize { for x in 0..w { o[y * w + x] = c(if flip { s[x * 736 + 719 - y] } else { s[(w - 1 - x) * 736 + (y + 54).min(735)] }) } } }
+/// a small picture (width sw) at dx, dy; dark 0..1 takes light away
+pub fn put(d: &mut [u32], s: &[u32], sw: usize, dx: i32, dy: i32, dark: f32, y1: i32) {
+    let (w, sw_) = (W as i32, sw as i32); let sh = (s.len() / sw) as i32; let k = (256. * (1. - dark.clamp(0., 1.))) as u32; let (x0, x1) = (dx.max(0), (dx + sw_).min(w)); if x0 >= x1 { return }
+    for y in dy.max(0)..y1.min(H as i32).min(dy + sh) { let q = &s[((y - dy) * sw_ + x0 - dx) as usize..][..(x1 - x0) as usize]; let r = &mut d[(y * w + x0) as usize..][..(x1 - x0) as usize]; for (r, &q) in r.iter_mut().zip(q) { if q == 0 { continue } let p = if k == 256 { q } else { (mul(q, k) & 0xffffff) | (q & 0xff000000) }; *r = if q >> 24 == 255 { p } else { over(*r, p) } } }
+}
+/// the picture ends in round corners on the black glass
+pub fn corners(d: &mut [u32], r: f32) { let (w, h) = (W as usize, H as usize); let n = r as usize; for y in 0..n { for x in 0..n { let e = ((r - x as f32 - 0.5).powi(2) + (r - y as f32 - 0.5).powi(2)).sqrt() - r + 0.5; if e <= 0. { if x > n / 3 { break } continue } let k = (256. * (1. - e.min(1.))) as u32; for i in [y * w + x, y * w + w - 1 - x, (h - 1 - y) * w + x, (h - 1 - y) * w + w - 1 - x] { d[i] = mul(d[i], k) | 0xff000000 } } } }

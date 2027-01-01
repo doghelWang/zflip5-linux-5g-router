@@ -9,15 +9,22 @@ The outer screen has the interface of a small phone. It is drawn by two programs
 
 If the Rust program is missing or stops three times within five minutes, `flip5-cover` draws its own older pages. To keep the old pages on purpose, create `/etc/flip5/old-home`.
 
-## Gestures
+## Cards and gestures
+
+Every app that was used stays on the home page as a card with its last picture. The idea of cards comes from the phones of around 2009; the drawing, icons and wallpaper here are our own.
 
 | | |
 |---|---|
-| Swipe left or right on the home page | next page of apps |
+| Swipe left or right on the home page | next card |
+| Tap a card | opens the app again |
+| Throw a card up | closes the app |
+| Swipe up from the bottom, in an app | the app becomes a card |
+| Pull up slowly from the bottom, in an app | a row of apps rises; slide to one and let go |
+| Nine dots, or swipe up on an empty home page | all apps |
 | Swipe down | quick settings |
-| Swipe in from the left edge | back |
-| Swipe up from the bottom | home |
-| Hold a quick setting | opens its page |
+| Swipe in from the left edge, or tap the name at the top | back |
+
+A new message appears below the app, which becomes a little smaller for some seconds. A tap opens it, a swipe puts it away.
 
 ## Build
 
@@ -52,6 +59,10 @@ Only add streams that you are allowed to watch. TV over the SIM card uses mobile
 ## Keyboard
 
 Messages has a Chinese keyboard with all letters or nine keys, an English one, and signs. The program that knows the words is in [`keyboard/`](../keyboard/). Without it, the keyboard types letters only.
+
+## YouTube
+
+`flip5-ui --yt` shows the official YouTube site in Google Chrome. Chrome draws on an invisible screen (Xvfb), the picture is laid on the glass, and finger and letters go to Chrome through a pipe. It runs as an ordinary user, the owner of `/var/lib/flip5/youtube`; the icon appears when this folder and Chrome exist. YouTube may ask you to sign in before it plays. Nothing is done to get around that.
 
 ## Camera
 
