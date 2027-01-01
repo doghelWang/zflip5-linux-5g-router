@@ -54,7 +54,7 @@ flip5-power status             battery saver
 flip5-cover size 85            page size on the outer screen in percent
 ```
 
-If no known Wi-Fi is in reach, the phone opens the network `Flip5-Setup` with a small page to choose one (`wifi-hotspot-password` shows its password). A computer on the USB cable always reaches it at `172.16.42.1`.
+Wi-Fi networks are chosen on the outer screen. Away from them the Wi-Fi radio rests, so the 2.4 GHz band is free for Bluetooth, and the 5G hotspot uses 5 GHz. Only if the outer screen and mobile data both stay dead for two minutes, the phone opens the network `Flip5-Setup` with a small page to choose one (`wifi-hotspot-password` shows its password). A computer on the USB cable always reaches it at `172.16.42.1`.
 
 ## How it works
 

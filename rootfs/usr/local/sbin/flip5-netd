@@ -1,5 +1,6 @@
 #!/usr/bin/python3
-"""Flip 5 network manager: joins saved Wi-Fi, otherwise opens the Flip5-Setup hotspot with a setup page."""
+"""Flip 5 network manager: joins saved Wi-Fi. Away from them the radio rests and looks around now and then. The Flip5-Setup hotspot with a
+setup page opens only when the outer screen and the mobile internet both do not work: then it is the last way in."""
 import html, http.server, json, os, re, secrets, signal, socket, subprocess, sys, threading, time, urllib.parse
 
 ETC, RUN, LOGD = '/etc/flip5', '/run/flip5', '/var/log/flip5'
@@ -307,12 +308,84 @@ def seen(nets):
 
 
 def beat():
-    ok = S['mode'] in ('wifi', 'hotspot', 'trying', 'off')
+    ok = S['mode'] in ('wifi', 'hotspot', 'trying', 'off', 'away')
     try:
         with open('/ctl/alive', 'w') as f:
             f.write('%s %s\n' % (int(float(open('/proc/uptime').read().split()[0])), 'ok' if ok else 'no'))
     except OSError:
         pass
+
+
+AWAY = RUN + '/away'      # flip5-router and flip5-power look at this
+
+
+def rescue():
+    """nobody can reach this phone: no outer screen and no mobile internet"""
+    if os.path.exists(RUN + '/setup'):      # by hand, for tests
+        return True
+    return not os.path.exists('/run/flip5-5g.json') and sh('systemctl', 'is-active', '-q', 'flip5-cover')[0] != 0
+
+
+def radio(up):
+    with lock:
+        if up:
+            sh('iw', 'dev', IF, 'set', 'type', 'managed')
+        sh('ip', 'link', 'set', IF, 'up' if up else 'down')
+
+
+def away():
+    """no saved Wi-Fi is near: no hotspot, the 2.4 GHz band belongs to the Bluetooth earphones. True = open the setup hotspot"""
+    stop('udhcpc', 'wpa', 'hostapd', 'dnsmasq')
+    sh('ip', 'addr', 'flush', 'dev', IF)
+    radio(False)
+    S.update(mode='away', ssid='', ip='', look=0)
+    open(AWAY, 'w').close()
+    log('no saved Wi-Fi near, the radio rests')
+    try:
+        open(RUN + '/searched', 'w').write(str(time.time()))
+    except OSError:
+        pass
+    look, gap, lonely = time.monotonic() + 60, 120, None
+    try:
+        while not S['pending'] and not off():
+            beat()
+            if wake.wait(5):
+                wake.clear()
+                if S.pop('reload', None):
+                    return False
+            lonely = (lonely or time.monotonic()) if rescue() else None
+            if lonely and time.monotonic() - lonely > 120:
+                log('no screen and no mobile internet: opening Flip5-Setup')
+                return True
+            listed = time.monotonic() - S['look'] < 40 and S['look']
+            nets = load(NETS, [])
+            if nets and time.monotonic() > look and not listed:
+                radio(True)
+                with lock:
+                    S['freq'] = {}
+                    do_scan()
+                    found = [n for n in nets if n['ssid'] in S['freq']] or hidden(nets)
+                try:
+                    open(RUN + '/searched', 'w').write(str(time.time()))      # flip5-power then checks the chip
+                except OSError:
+                    pass
+                if found:
+                    log('saved network in reach, joining')
+                    return False
+                radio(False)
+                look, gap = time.monotonic() + gap, min(gap * 2, 900)
+            elif S['look'] and not listed:
+                S['look'] = 0
+                radio(False)
+    finally:
+        os.path.exists(AWAY) and os.remove(AWAY)
+    return False
+
+
+def hidden(nets):
+    names = [n['ssid'] for n in nets]
+    r, o = sh('iw', 'dev', IF, 'scan', 'freq', *FREQS, *[x for n in names[:8] for x in ('ssid', n)], t=20)
+    return [n for n in names if r == 0 and n in [unesc(x.strip()) for x in re.findall(r'\n\tSSID: (.+)', o)]]
 
 
 def try_pending():
@@ -411,13 +484,20 @@ def manager():
             continue
         if off() or S['pending']:
             continue
+        if not away():
+            continue
         if not ap_start():
             time.sleep(10)
             continue
         look, gap = time.monotonic() + again, 120
         again = 60
+        fine = time.monotonic()
         while alive('hostapd') and not S['pending'] and not off():
             beat()
+            if rescue() or clients():
+                fine = time.monotonic()
+            if time.monotonic() - fine > 180:      # the screen or the mobile internet works again
+                break
             if wake.wait(5):
                 wake.clear()
             nets = load(NETS, [])
@@ -538,6 +618,12 @@ def command(m):
             if S['mode'] not in ('joining', 'trying'):
                 break
             time.sleep(.2)
+        if S['mode'] == 'away' and (m.get('fresh') or not S['scan']):
+            S['look'] = time.monotonic()
+            radio(True)
+            with lock:
+                do_scan()
+            S['look'] = time.monotonic()
         with lock:
             return dict(ok=True, scan=do_scan() if S['mode'] in ('wifi', 'joining') else do_scan('ap-force') if S['mode'] == 'hotspot' and m.get('fresh') else S['scan'], saved=[n['ssid'] for n in load(NETS, [])])
     if c == 'power':

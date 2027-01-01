@@ -32,6 +32,9 @@ def antennas():
 def place():
     """'wifi' while connected, 'search' while looking for a Wi-Fi (a reset has no effect then), else the number of the running setup hotspot"""
     if 'Connected to' in sh('iw', 'dev', 'wlan0', 'link'): return 'wifi'
+    if os.path.exists('/run/flip5/away'):      # no hotspot and no Wi-Fi: the chip is reset once after each search
+        try: return 'away/%d' % os.path.getmtime('/run/flip5/searched')
+        except OSError: return 'search'
     if 'type AP' not in sh('iw', 'dev', 'wlan0', 'info'): return 'search'
     x = sh('ps', '-eo', 'pid,etimes,args').splitlines()
     x = [l.split() for l in x if 'hostapd /run/flip5/hostapd.conf' in l and 'ps -eo' not in l]

@@ -34,10 +34,15 @@ def save(c):
 def mobile():
     try: d=json.load(open('/run/flip5-5g.json')); return d
     except Exception: return None
-def freq():
-    c,o=sh('iw','dev','wlan0','link'); m=re.search(r'freq: (\d+)',o)
+BAD5=[]
+def freq(now=0):
+    """the channel the hotspot should use; 0 = stay. now = the one it has"""
+    c,o=sh('iw','dev','wlan0','link'); m=re.search(r'freq: (\d+)',o); joined=bool(m)
     if not m: c,o=sh('iw','dev','wlan0','info'); m=re.search(r'\((\d+) MHz\)',o)
-    f=int(m[1]) if m else 0; return f if f<4000 else 0      # Wi-Fi on 5 GHz: the hotspot stays on 2.4 GHz, small devices (ESP32) know nothing else
+    f=int(m[1]) if m else 0
+    if joined: return f if f<4000 else 2437 if now>4000 else 0      # Wi-Fi on 5 GHz: the hotspot stays on 2.4 GHz, small devices (ESP32) know nothing else
+    if os.path.exists('/run/flip5/away') and not BAD5 and not (0<now<4000 and stations()): return 5745      # away from home: 2.4 GHz is left to the Bluetooth earphones
+    return f if f<4000 else 0
 def chan(f):
     if 2412<=f<=2472: return 'g',(f-2407)//5
     if 5180<=f<=5240 or 5745<=f<=5825: return 'a',(f-5000)//5
@@ -78,6 +83,7 @@ def ap_up(c,ax=None):
         if not alive('hostapd') or 'AP-ENABLED' in open(RUN+'/hostapd.log',errors='replace').read(): break
     ok=alive('hostapd') and 'AP-ENABLED' in open(RUN+'/hostapd.log',errors='replace').read()
     if not ok and ax: print('Wi-Fi 6 did not start, trying Wi-Fi 4',flush=True); return ap_up(c,False)
+    if not ok and hw=='a': print('hotspot does not start on 5 GHz, trying 2.4 GHz',flush=True); BAD5.append(1); return ap_up(c)
     print('hotspot','"%s" on channel %d, Wi-Fi %d'%(c['name'],ch,6 if ax else 4) if ok else 'FAILED',flush=True); return f or 2437
 SUB='/etc/flip5/sing-box-sub.json'; RSDIR='/etc/flip5/rule-set'
 def sb_cfg(c,i):
@@ -162,7 +168,7 @@ def run():
                 if alive('hostapd') or not os.path.exists(ASLEEP): kill('hostapd'); sh('iw','dev',AP,'del'); open(ASLEEP,'w').close(); n=0; print('no device for %g minutes, hotspot asleep'%(lim/60),flush=True)
             elif not alive('hostapd'): f=ap_up(c); awake()
             else:
-                g=freq()
+                g=freq(f)
                 if g and f and chan(g)!=chan(f):
                     n+=1
                     if n>=3: print('Wi-Fi channel changed, moving hotspot',flush=True); f=ap_up(c); n=0
