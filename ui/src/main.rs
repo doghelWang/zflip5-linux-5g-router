@@ -1,5 +1,5 @@
 //! The home of the phone: apps, quick switches, settings, battery. It draws and feels the finger; flip5-cover does what is asked for.
-mod apps; mod blit; mod cam; mod english; mod gfx; mod hls; mod icons; mod pages; mod pinyin; mod tv; mod web;
+mod par; mod apps; mod blit; mod cam; mod english; mod gfx; mod hls; mod icons; mod pages; mod pinyin; mod tv; mod web;
 use gfx::*; use pages::*; use serde_json::{Value as J, json}; use std::io::{Read, Write}; use std::os::fd::RawFd; use std::time::Instant; use tiny_skia::Pixmap;
 struct Spring { x: f32, goal: f32, v: f32 }
 impl Spring {
@@ -211,17 +211,6 @@ impl Ui {
         if m["stat"] == 1 { let s = self.stat; say(json!({"frames": s.0, "mean_ms": s.1 / s.0.max(1) as f32, "worst_ms": s.2, "slow": s.3, "gap": self.gaps.1, "late": self.gaps.2, "pre": self.loc.pre, "cand": self.loc.cand.len(), "text": self.loc.pw.chars().count(), "page": format!("{:?}", self.page()), "shade": self.sh.goal, "at": self.at.goal, "scroll": self.scroll, "hidden": self.hidden, "stack": self.stack.len(), "cards": self.cards.iter().map(|c| c.n.clone()).collect::<Vec<_>>(), "card": self.cx.goal, "apps": self.la.goal, "wave": self.wv.goal, "notice": self.nt.goal})); self.stat = (0, 0., 0., 0); self.gaps.1 = 0.; self.gaps.2 = 0; }
     }
 }
-/// The processor rests at a low speed, and the first pictures of a motion would come late. While a finger is there, and for a moment
-/// after it, the four fast cores keep at least a middle speed; this program stays on them.
-struct Fast { file: Option<String>, low: String, on: bool, until: Instant }
-impl Fast {
-    fn new(use_: bool) -> Self { let d = "/sys/devices/system/cpu/cpufreq/policy3"; let low = std::fs::read_to_string(format!("{d}/cpuinfo_min_freq")).unwrap_or_default().trim().to_string(); let ok = use_ && !low.is_empty();
-        if ok { unsafe { let mut c: libc::cpu_set_t = std::mem::zeroed(); for i in 3..7 { libc::CPU_SET(i, &mut c) } libc::sched_setaffinity(0, std::mem::size_of_val(&c), &c); } } let f = Fast { file: ok.then(|| format!("{d}/scaling_min_freq")), low, on: false, until: Instant::now() }; f.put(false); f }
-    fn put(&self, on: bool) { if let Some(f) = &self.file { let _ = std::fs::write(f, if on { "1900000" } else { &self.low }); } }
-    fn touch(&mut self) { self.until = Instant::now() + std::time::Duration::from_millis(700); if !self.on { self.on = true; self.put(true) } }
-    fn rest(&mut self) { if self.on && Instant::now() > self.until { self.on = false; self.put(false) } }
-}
-impl Drop for Fast { fn drop(&mut self) { self.put(false) } }
 fn sample() -> J { json!({"bat": 62, "plug": true, "chg": true, "w": 7.7, "left": 5.2, "lim": 90, "wifi": [true, true], "wn": "Home", "hn": "My hotspot", "px": "on", "busy": "", "cl": ["Laptop", "Tablet"], "bt": "", "snd": "vibrate", "vol": 4, "bri": 220, "guard": false, "ans": true, "hello": false, "sms": 3, "wx": 2, "last": ["小明", "明天下午三点见面，好吗？"], "mob": {"st": "on", "bars": 3, "op": "Operator", "tech": "5G"}, "temp": 38, "cpu": 7,
     "apps": ["Assistant", "Antigravity", "WeChat", "Music", "Call", "SMS", "Camera", "Battery", "Earphones", "Sound", "Ringtone", "Answering", "Guard", "Power"], "hl": {"lv": 0, "cap": 94, "cyc": 697, "txt": "limit of 900 about June 2027"}, "hist": (0..97).map(|i| json!([1440 - i * 15, 50. + 30. * (i as f32 / 9.).sin(), (i as f32 / 9.).cos() > 0.])).collect::<Vec<_>>()}) }
 fn main() {
@@ -239,7 +228,7 @@ fn main() {
     let touch: RawFd = arg("--touchfd").and_then(|s| s.parse().ok()).or_else(|| arg("--touch").and_then(|p| raw(&p))).unwrap_or(-1);
     let abs = |c: u32| -> i32 { let mut b = [0i32; 6]; unsafe { libc::ioctl(touch, (0x80184540u32 + c) as _, b.as_mut_ptr()) }; b[0] };
     let (mut rx, mut ry) = (0i32, 0i32); let mut edge: Option<bool> = None; let mut lifted: Option<Instant> = None; let mut buf = Vec::<u8>::new(); let mut next = Instant::now(); let mut before = next; let mut stdin = std::io::stdin();
-    let mut fast = Fast::new(arg("--slow").is_none());
+    let mut fast = par::Boost::new(arg("--slow").is_none());
     { let (tx, rx) = std::sync::mpsc::channel(); u.rx = Some(rx); let k = (u.g.k, u.g.ox, u.g.oy); std::thread::spawn(move || { let mut g = Gfx::bare(); (g.k, g.ox, g.oy) = k; for b in apps::BGS { g.clear(); apps::bg(&mut g, b); if tx.send((b, g.p.clone())).is_err() { return } } }); }
     let ms = std::time::Duration::from_millis; let mut quiet = Instant::now(); let mut beat = quiet; let mut slot = 0usize; let mut mt = [(-1i32, 0i32, 0i32, false); 10];
     loop {
@@ -248,7 +237,7 @@ fn main() {
         let busy = !u.hidden && (u.dirty || !(calm || drag));
         let mut wait = if u.hidden { 60000 } else if busy { next.saturating_duration_since(now).as_micros() as i64 / 1000 } else { 60000 - (unsafe { libc::time(std::ptr::null_mut()) } % 60) * 1000 + 30 };
         let breathe = !u.hidden && u.stack.last() == Some(&Page::Win) && u.d["win"]["n"] == "voice" && matches!(u.d["win"]["s"].as_str(), Some("thinking" | "speaking")); if breathe && !busy { wait = wait.min(80) }
-        if let Some(l) = lifted { wait = wait.min(l.saturating_duration_since(now).as_millis() as i64 + 1) } if u.pend.is_some() { wait = wait.min(300) } if u.f.down && u.press == "key|back" { wait = wait.min(30) } if fast.on { wait = wait.min(200) } if u.nt.goal > 0.5 { wait = wait.min(500) } if let Some(q) = &u.note { wait = wait.min(q.1.saturating_duration_since(now).as_millis() as i64 + 1) } if u.f.down && u.f.way == Way::None && !u.f.held && !u.hidden { wait = wait.min(20) }
+        if let Some(l) = lifted { wait = wait.min(l.saturating_duration_since(now).as_millis() as i64 + 1) } if u.pend.is_some() { wait = wait.min(300) } if u.f.down && u.press == "key|back" { wait = wait.min(30) } if fast.on() { wait = wait.min(200) } if u.nt.goal > 0.5 { wait = wait.min(500) } if let Some(q) = &u.note { wait = wait.min(q.1.saturating_duration_since(now).as_millis() as i64 + 1) } if u.f.down && u.f.way == Way::None && !u.f.held && !u.hidden { wait = wait.min(20) }
         let mut p = [libc::pollfd { fd: if u.hidden { -1 } else { touch }, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 }]; unsafe { libc::poll(p.as_mut_ptr(), 2, wait as i32) };
         if p[1].revents != 0 { let mut b = [0u8; 65536]; let n = stdin.read(&mut b).unwrap_or(0); if n == 0 { return } buf.extend_from_slice(&b[..n]); while let Some(i) = buf.iter().position(|c| *c == 10) { let l: Vec<u8> = buf.drain(..=i).collect(); if let Ok(m) = serde_json::from_slice::<J>(&l) { let was = u.hidden; u.order(m); if was && !u.hidden { (rx, ry) = (abs(0), abs(1)); edge = None; lifted = None; mt = [(-1, 0, 0, false); 10]; slot = 0; u.f.down = false; quiet = Instant::now() + ms(420); drain(touch); } } } }      // the rest of a tap that closed a window does not belong to an icon below it
         let at = |u: &Ui, x: i32, y: i32| { let (a, b) = (x as f32 / 4095., y as f32 / 4095.); let (px, py) = if u.flip { (748. * a, 720. * b) } else { (748. * (1. - a), 720. * (1. - b) - 54.) }; let (px, py) = if u.nt.goal > 0.5 { if py < 626. { (374. + (px - 374.) / 0.87, py / 0.87) } else { (px, py + 2000.) } } else { (px, py) };  ((px - u.g.ox) / u.g.k, (py - u.g.oy) / u.g.k) };

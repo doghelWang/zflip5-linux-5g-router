@@ -31,7 +31,7 @@ pub fn gone(o: Option<Film>) { work((o, None), None) }
 impl Film {
     fn start(dir: &str, proxy: &str, ao: &str, url: &str) -> Option<Film> {
         let run = format!("{dir}/film"); let _ = std::fs::create_dir_all(&run); let _ = std::fs::remove_file(format!("{run}/bus")); let a = format!("unix:path={run}/bus");
-        let bus = unsafe { Command::new("dbus-daemon").args(["--session", &format!("--address={a}"), "--nofork", "--nopidfile", "--nosyslog"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }).spawn().ok()? };
+        let bus = unsafe { Command::new("dbus-daemon").args(["--session", &format!("--address={a}"), "--nofork", "--nopidfile", "--nosyslog"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).pre_exec(|| { crate::par::fast_cores(false); libc::setpriority(libc::PRIO_PROCESS, 0, 0); libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }).spawn().ok()? };
         for _ in 0..40 { if std::path::Path::new(&format!("{run}/bus")).exists() { break } std::thread::sleep(Duration::from_millis(25)) }
         let d = disp2(); let c = Chrome::start(dir, proxy, ao, Kind::Film(url, &a), &d)?; let (tx, r) = mpsc::channel(); let (t, rx) = mpsc::channel(); let hold = Arc::new(AtomicBool::new(false)); let h = hold.clone(); std::thread::spawn(move || follow(a, r, t, h));
         let keys = Keys::new(&d); if let Some(k) = &keys { k.park() } Some(Film { c, bus, keys, tx: Some(tx), rx, hold, gone: false })
