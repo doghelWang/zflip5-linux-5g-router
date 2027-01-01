@@ -3,7 +3,7 @@
 use super::*; use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc};
 pub enum Do { Play, Pause, Set(f32) }
 #[derive(Default, Clone, Debug)] pub struct Now { pub play: bool, pub t: f32, pub d: f32, pub title: String, pub ch: String, pub rate: f32 }
-pub struct Film { c: Chrome, bus: Child, pub(super) keys: Option<Keys>, tx: Option<mpsc::Sender<Do>>, pub rx: mpsc::Receiver<Now>, hold: Arc<AtomicBool>, pub gone: bool }
+pub struct Film { c: Chrome, bus: Child, pub(super) keys: Option<Keys>, tx: Option<mpsc::Sender<Do>>, pub rx: mpsc::Receiver<Now>, hold: Arc<AtomicBool>, pub gone: bool, seen: Vec<u32>, full: Instant }
 pub struct Box_<T>(pub T); unsafe impl<T> Send for Box_<T> {}
 fn ask(a: &str, q: &[&str]) -> Option<J> { let o = Command::new("busctl").args([&format!("--address={a}"), "--json=short", "--timeout=2"]).args(q).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?; if o.stdout.is_empty() { None } else { serde_json::from_slice(&o.stdout).ok() } }
 const AT: &str = "/org/mpris/MediaPlayer2"; const PL: &str = "org.mpris.MediaPlayer2.Player";
@@ -34,10 +34,10 @@ impl Film {
         let bus = unsafe { Command::new("dbus-daemon").args(["--session", &format!("--address={a}"), "--nofork", "--nopidfile", "--nosyslog"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).pre_exec(|| { crate::par::fast_cores(false); libc::setpriority(libc::PRIO_PROCESS, 0, 0); libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }).spawn().ok()? };
         for _ in 0..40 { if std::path::Path::new(&format!("{run}/bus")).exists() { break } std::thread::sleep(Duration::from_millis(25)) }
         let d = disp2(); let c = Chrome::start(dir, proxy, ao, Kind::Film(url, &a), &d)?; let (tx, r) = mpsc::channel(); let (t, rx) = mpsc::channel(); let hold = Arc::new(AtomicBool::new(false)); let h = hold.clone(); std::thread::spawn(move || follow(a, r, t, h));
-        let keys = Keys::new(&d); if let Some(k) = &keys { k.park() } Some(Film { c, bus, keys, tx: Some(tx), rx, hold, gone: false })
+        let keys = Keys::new(&d); if let Some(k) = &keys { k.park() } Some(Film { c, bus, keys, tx: Some(tx), rx, hold, gone: false, seen: vec![], full: Instant::now() })
     }
     pub fn say(&self, d: Do) { if let Some(t) = &self.tx { let _ = t.send(d); } }
-    pub fn look(&self, o: &mut [u32]) -> bool { self.c.look(o, 666) }
+    pub fn look(&mut self, o: &mut [u32]) -> bool { if !self.c.peek(&mut self.seen) && self.full.elapsed().as_millis() < 300 { return false } self.full = Instant::now(); self.c.look(o, 666) }
     pub fn freeze(&self, on: bool) { self.hold.store(on, Ordering::Relaxed); self.c.freeze(on) }
     /// dark screen: an empty tab lies in front of the film. Chrome then only plays the sound and spares the picture, as with every tab in the background
     pub fn away(&mut self, on: bool) { if on != self.gone { self.gone = on; if let Some(k) = &self.keys { k.chord(&[0xffe3, if on { 't' } else { 'w' } as u64]) } } }
