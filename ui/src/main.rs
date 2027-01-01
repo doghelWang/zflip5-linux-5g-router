@@ -1,5 +1,5 @@
 //! The home of the phone: apps, quick switches, settings, battery. It draws and feels the finger; flip5-cover does what is asked for.
-mod apps; mod blit; mod cam; mod gfx; mod hls; mod icons; mod pages; mod pinyin; mod tv; mod web;
+mod apps; mod blit; mod cam; mod english; mod gfx; mod hls; mod icons; mod pages; mod pinyin; mod tv; mod web;
 use gfx::*; use pages::*; use serde_json::{Value as J, json}; use std::io::{Read, Write}; use std::os::fd::RawFd; use std::time::Instant; use tiny_skia::Pixmap;
 struct Spring { x: f32, goal: f32, v: f32 }
 impl Spring {
@@ -227,7 +227,7 @@ fn sample() -> J { json!({"bat": 62, "plug": true, "chg": true, "w": 7.7, "left"
 fn main() {
     let a: Vec<String> = std::env::args().collect(); let arg = |n: &str| a.iter().position(|q| q == n).and_then(|i| a.get(i + 1)).cloned();
     let mut g = Gfx::new(); g.k = arg("--size").and_then(|s| s.parse().ok()).map_or(0.95, |k: f32| (k + 0.03).clamp(0.6, 1.)); g.ox = 374. * (1. - g.k); g.oy = 333. * (1. - g.k);
-    if a.iter().any(|q| q == "--tv" || q == "--cam" || q == "--yt") { let fb = raw(arg("--fb").as_deref().unwrap_or("/dev/fb0")).unwrap_or(-1); let t = arg("--touchfd").and_then(|s| s.parse().ok()).or_else(|| arg("--touch").and_then(|p| raw(&p))).unwrap_or(-1); return if a.iter().any(|q| q == "--yt") { web::run(&arg, g, fb, t) } else if a.iter().any(|q| q == "--cam") { cam::run(&arg, g, fb, t) } else { tv::run(&arg, g, fb, t) } }
+    if a.iter().any(|q| q == "--tv" || q == "--cam" || q == "--yt" || q == "--en") { let fb = raw(arg("--fb").as_deref().unwrap_or("/dev/fb0")).unwrap_or(-1); let t = arg("--touchfd").and_then(|s| s.parse().ok()).or_else(|| arg("--touch").and_then(|p| raw(&p))).unwrap_or(-1); return if a.iter().any(|q| q == "--en") { english::run(&arg, g, fb, t) } else if a.iter().any(|q| q == "--yt") { web::run(&arg, g, fb, t) } else if a.iter().any(|q| q == "--cam") { cam::run(&arg, g, fb, t) } else { tv::run(&arg, g, fb, t) } }
     wall(&mut g); let w = g.p.clone(); let mut s = soft(&w); { let q = unsafe { std::slice::from_raw_parts_mut(s.data_mut().as_mut_ptr() as *mut u32, blit::N) }; blit::dim(q, 0.62); }
     // the dock and the card need the bright blur, the quick switches the dark one
     let soft_ = soft(&w); let test = arg("--fb"); let fb = raw(test.as_deref().unwrap_or("/dev/fb0")).unwrap_or(-1); let vib = if test.is_none() { vibrator() } else { None }; let n = Instant::now();

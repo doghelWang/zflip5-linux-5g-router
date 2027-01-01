@@ -1,0 +1,8 @@
+Thank you very much.|Someone gave you something nice.|1
+Where is the bathroom?|You need to wash your hands.|1
+I want to drink some water.|You are thirsty.|1
+I didn't sleep well last night.|You are tired this morning. Why?|2
+Can you tell me how to get there?|You ask the way politely.|2
+I have to finish my work first.|A friend calls. You are still working.|2
+I have lived here for five years.|You moved here five years ago.|3
+If it rains tomorrow, we will stay at home.|Your plan for bad weather.|3

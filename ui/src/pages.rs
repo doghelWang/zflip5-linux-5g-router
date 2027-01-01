@@ -49,7 +49,7 @@ pub fn status(g: &mut Gfx, l: &Look, time: bool, ink: C) {
 }
 pub fn app_look(n: &str) -> (&'static str, u32, u32) {
     match n { "Call" => (CALL, 0x3fdc84, 0x11a15a), "SMS" => (CHAT, 0x57a7ff, 0x2766f0), "Assistant" => (SPARK, 0x7c6bff, 0x3d8bff), "Camera" => (CAM, 0xffb85a, 0xf2743c), "WeChat" => (SMILE, 0x4fe07a, 0x12b04a), "Antigravity" => (PLANET, 0x7f8bff, 0x3a3fb8), "Music" => (NOTE, 0xff5fa2, 0xb23cff), "Earphones" => (HEAD, 0x27c4c9, 0x0f7fae), "Battery" => (BATT, 0x43d68a, 0x128a63),
-        "YouTube" => (PLAY, 0xff6a5a, 0xc9213a), "TV" => (TV, 0xff7a5c, 0xc2309a), "Settings" => (GEAR, 0x8a94ab, 0x4d566d), "Hotspot" => (SHARE, 0x5b8cff, 0x3150d8), "Wi-Fi" => (WIFI, 0x46b4ff, 0x1f6fe0), "Guard" => (SHIELD, 0xff9860, 0xe0523d), "Ringtone" => (NOTE, 0xffc74a, 0xf08a1c), "Sound" => (BELL, 0xffc74a, 0xf08a1c), "Power" => (POWER, 0xff6a75, 0xc02c4a), "Answering" => (CALL, 0x5aa0ff, 0x5b45e0), _ => (INFO, 0x8a94ab, 0x4d566d) }
+        "English" => (BOOK, 0xffcf5a, 0xe8553d), "YouTube" => (PLAY, 0xff6a5a, 0xc9213a), "TV" => (TV, 0xff7a5c, 0xc2309a), "Settings" => (GEAR, 0x8a94ab, 0x4d566d), "Hotspot" => (SHARE, 0x5b8cff, 0x3150d8), "Wi-Fi" => (WIFI, 0x46b4ff, 0x1f6fe0), "Guard" => (SHIELD, 0xff9860, 0xe0523d), "Ringtone" => (NOTE, 0xffc74a, 0xf08a1c), "Sound" => (BELL, 0xffc74a, 0xf08a1c), "Power" => (POWER, 0xff6a75, 0xc02c4a), "Answering" => (CALL, 0x5aa0ff, 0x5b45e0), _ => (INFO, 0x8a94ab, 0x4d566d) }
 }
 fn app(g: &mut Gfx, l: &Look, n: &str, x: f32, y: f32, name: bool, id: &str) -> Hit {
     let (i, a, b) = app_look(n); let q = 1. - 0.10 * l.at(id); let s = if name { 96. } else { 82. } * q; let (x0, y0) = (x - s / 2., y + 52. - s / 2.);
@@ -63,7 +63,7 @@ pub const DOCK: [&str; 4] = ["Call", "SMS", "WeChat", "Assistant"];
 pub const WAVE: [&str; 6] = ["Call", "SMS", "WeChat", "Assistant", "Music", "Camera"];
 pub fn grid(d: &J) -> Vec<Vec<String>> {
     let have: Vec<&str> = d["apps"].as_array().map(|a| a.iter().filter_map(|q| q.as_str()).collect()).unwrap_or_default();
-    ["TV", "YouTube", "Music", "Camera", "Antigravity", "Wi-Fi", "Hotspot", "Battery", "Settings", "Earphones", "Sound", "Ringtone", "Guard", "Answering", "Power"].iter().filter(|n| matches!(**n, "Wi-Fi" | "Hotspot" | "Settings" | "Battery") || have.contains(n)).map(|n| n.to_string()).collect::<Vec<_>>().chunks(12).map(|c| c.to_vec()).collect()
+    ["English", "TV", "YouTube", "Music", "Camera", "Antigravity", "Wi-Fi", "Hotspot", "Battery", "Settings", "Earphones", "Sound", "Ringtone", "Guard", "Answering", "Power"].iter().filter(|n| matches!(**n, "Wi-Fi" | "Hotspot" | "Settings" | "Battery") || have.contains(n)).map(|n| n.to_string()).collect::<Vec<_>>().chunks(12).map(|c| c.to_vec()).collect()
 }
 pub fn base(g: &mut Gfx, l: &Look, wall: &Pixmap, soft: &Pixmap, empty: bool) -> Vec<Hit> {
     g.p.data_mut().copy_from_slice(wall.data()); let c = clock(); let call = !l.s("call").is_empty(); g.frost(soft, 24., 566., 700., 104., 38., C(12, 13, 20, 0.62)); if !empty { bar(g, l, "", WHITE); if call { g.rr(24., 8., 250., 52., 26., hex(0x18a058)); g.icon(CALL, 54., 34., 28., WHITE); g.text("Back to the call", 76., 43., 23., 650, WHITE, A::L, 190.); return vec![Hit { x: 0., y: 0., w: 290., h: 74., id: "app|Call".into() }] } { let q: Vec<&str> = c.1.split([',', ' ']).filter(|q| !q.is_empty()).collect(); g.text(&format!("{} {} {}", &q[0][..3], q[1], &q[2][..3]), 34., 43., 25., 650, WHITE.a(0.92), A::L, 250.); } return vec![] }

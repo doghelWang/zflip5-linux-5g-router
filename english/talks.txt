@@ -1,0 +1,36 @@
+# At the coffee shop|1
+Hi, what can I get for you?||I'd like a cup of coffee, please.|Order a cup of coffee.
+Sure. Hot or iced?||Hot, please.|You want it hot.
+Anything else?||No, thank you. How much is it?|You need nothing more. Ask the price.
+It's four dollars.||Can I pay by phone?|You want to use your phone to pay.
+Of course. Here you go.||Thank you. Have a nice day.|Say thank you and goodbye.
+# At the train station|1
+Hello, can I help you?||Yes, I'm looking for platform two.|You need platform two.
+It's over there, on the left.||Is my train on time?|Ask: is the train late or not?
+Sorry, it's a little late today.||How long do I have to wait?|Ask about the waiting time.
+About twenty minutes.||Okay. Is there a coffee shop here?|Ask for a place to drink coffee.
+Yes, it's next to the entrance.||Thank you for your help.|Say thank you.
+# At the hotel|2
+Good evening. Do you have a reservation?||Yes, I booked a room online.|You have a room from the internet.
+May I have your name, please?||My name is Lin.|Say your name.
+Thank you. You are staying for two nights, right?||That's right. Is breakfast included?|Yes. Now ask about the morning meal.
+Yes, it starts at seven.||Great. What's the Wi-Fi password?|Ask for the word to use the Wi-Fi.
+It's on your room card.||Thanks. Good night.|Say thank you. It is late.
+# Talk about work|2
+How is the project going?||It's going well. It's almost finished.|It is good. Only a little is left.
+Is there any problem?||Yes, the battery runs out too fast.|Yes. The phone is empty too soon.
+How can we fix it?||I need two more days to test it.|You want to test it. Ask for two days.
+Okay. Can you finish it by Friday?||I think so. I'll call you on Thursday.|You believe yes. Promise to phone him on Thursday.
+Great. Thank you.||You're welcome.|He says thank you. What do you say?
+# My phone is broken|2
+Hi, what's the problem?||My phone doesn't turn on.|The screen stays black.
+When did it start?||It was fine yesterday.|One day ago it was good.
+Did you drop it?||No, I didn't.|You did not.
+We need to check it. Can you come back tomorrow?||Sure. How much will it cost?|Yes. Ask about the price.
+The check is free.||Great. See you tomorrow.|You are happy. Say goodbye until tomorrow.
+# A new friend|1
+Hi, I'm Emma. Nice to meet you.||Nice to meet you, too. I'm Lin.|Say the same and say your name.
+Where are you from?||I'm from China.|Say your country.
+What do you do?||I work with robots.|Your work is about robots.
+That sounds interesting! Do you like it?||Yes, I like it very much.|Yes! A lot.
+We should have coffee sometime.||That's a good idea.|You like the idea.
