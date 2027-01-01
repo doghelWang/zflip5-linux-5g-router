@@ -70,6 +70,7 @@ If no known Wi-Fi is in reach, the phone opens the network `Flip5-Setup` with a 
 |---|---|
 | `boot/` | start image: init, device tree fixes, USB switch |
 | `ui/` | interface of the outer screen, in Rust |
+| `flip5d/` | background programs being moved from Python to Rust: data counter, temperature and battery history, battery saver. Build it, then install the one file as `flip5-usage`, `flip5-history`, `flip5-power` |
 | `keyboard/` | Chinese keyboard: finds out what the finger meant, words from Rime |
 | `kernel/` | extra modules and `build.sh` |
 | `rootfs/` | programs and services for Ubuntu |

@@ -1537,7 +1537,7 @@ def wx_tap(P):
     elif v=='chat':
         if inside(D1,*P): buzz(24,65); wx_leave_chat()
         elif inside(D2,*P): buzz(30,75); WX['view']='write'; vs_start()
-        elif inside(D3,*P): buzz(26,70); WX['view']='write'; wx_kb()
+        elif inside(D3,*P): buzz(26,70); WX['view']='write'; nu_ok() or wx_kb()
         elif inside(D4,*P): buzz(26,70); WX['view']='fast'
     elif v=='fast':
         if inside(C1,*P): buzz(24,65); WX.update(view='chat',tall=None)
@@ -1626,7 +1626,7 @@ def ux_slot(who):
     old=UX.get('who','home')
     if old==who: return
     if UX['up']: ux_hide()
-    NU['was']={'wx':'WeChat','ag':'Antigravity','tv':'TV','cam':'Camera','yt':'YouTube'}.get(old,'') if who=='home' and not NU.get('slept') else ''
+    NU['was']={'wx':'WeChat','ag':'Antigravity','tv':'TV','cam':'Camera','yt':'YouTube'}.get(old,'') if who=='home' and not NU.get('slept') and not WX['view'] else ''
     b=UX['back']; SLOT[old]=dict(UX); n=SLOT.pop(who,None) or dict(p=None,fd=None,back=False,felt=False,up=False,buf=b'',bad=[],flip=None,vol=0.,fresh=True); UX.clear(); UX.update(n); UX.update(who=who,back=b)
 TVW=dict(view=False); TVA=[]; CMA=[]; YTA=[]; SKIN={'power','guard','answer','ring','sound','music','phone','qr','wifi','details','voice'}
 def tv_open(): mus() in('playing','starting') and not(SLOT.get('tv') or {}).get('radio') and mus_do('pause'); TVW['view']='tv'
@@ -1647,15 +1647,44 @@ def nu_name():
     for n,d in (('cam',Q),('power',PW),('tv',TVW),('ag',AG),('wx',WX),('guard',HG),('answer',AW),('ring',RG),('sound',SO),('battery',BA),('music',MW),('phone',PH),('qr',QR),('wifi',WF),('details',DW),('voice',V)):
         if d['view']: return n
     return ''
-def nu_skin(): return nu_name() in SKIN and not(PH['view'] and vid_call() and not VS['s'])
+QM=dict(k=None,m=[])
+def qr_rows(l):
+    """the sign-in code as rows of squares; empty: it could not be read"""
+    k=(l.get('qr'),l.get('n'))
+    if QM['k']==k and QM['m']: return QM['m']
+    g=png_qr(l)
+    if g is None: return []
+    w,h=g.get_width(),g.get_height(); p=cairo.ImageSurface(cairo.FORMAT_RGB24,w,h); c=cairo.Context(p); c.set_source_rgb(1,1,1); c.paint(); c.set_source_surface(g,0,0); c.paint(); p.flush(); b=bytes(p.get_data()); t=p.get_stride(); dk=lambda x,y:b[y*t+x*4+1]<128
+    Y=[y for y in range(h) if any(dk(x,y) for x in range(w))]; X=[x for x in range(w) if any(dk(x,y) for y in range(h))]
+    if not X: return []
+    x0,y0,z=X[0],Y[0],X[-1]-X[0]+1; n7=0
+    while x0+n7<w and dk(x0+n7,y0): n7+=1      # the corner mark is seven squares wide
+    n=round(z*7/max(1,n7)); n=21+4*round((n-21)/4)
+    if not 21<=n<=177 or abs(z*7/n-n7)>z/n: return []
+    u=z/n; QM.update(k=k,m=[''.join('#' if dk(min(w-1,int(x0+(i+.5)*u)),min(h-1,int(y0+(j+.5)*u))) else '.' for i in range(n)) for j in range(n)]); return QM['m']
+def wx_skin():
+    """the windows of WeChat that the home draws; the chats have their own program"""
+    if not WX['view'] or WF['kb'] or not nu_ok(): return False
+    q=wx()
+    if q.get('state')!='on':
+        l=q.get('login') or {}; return not(l.get('qr') and l.get('state')!='awaiting_approval' and png_qr(l) is not None and not qr_rows(l))
+    return WX['view'] in('write','fast')
+def nu_skin(): return (nu_name() in SKIN or nu_name()=='wx' and wx_skin()) and not(PH['view'] and vid_call() and not VS['s'])
 def nu_vs(): return dict(s=VS['s'],text=VS['text'],level=round(VS['level'] or 0,2))
 def nu_win(s):
     """what the open window shows"""
     n=nu_name(); now=time.monotonic()
-    if n not in SKIN: NU['wn']=n; return None
+    if n not in SKIN and not(n=='wx' and wx_skin()): NU['wn']=n; return None
     if NU.get('wn')!=n: NU['wn']=n; NU['wid']=NU.get('wid',0)+1
     d=dict(n=n,id=NU['wid'])
     if n=='power': d.update(ask=PW['ask'],go=PW['go'])
+    elif n=='wx':
+        q=wx(); l=q.get('login') or {}; z=l.get('state'); nt=WX['note'] if now-WX['nt']<6 else q.get('note') if time.time()-(q.get('nt') or 0)<6 else ''
+        if q.get('state')!='on':
+            st='off' if not q else 'starting' if q.get('state')=='starting' else 'allow' if z=='awaiting_approval' else 'scan' if l.get('qr') and png_qr(l) is not None else 'code' if l.get('qr') else 'connect' if z in('starting','queued','running','awaiting_scan') else 'bad' if l else 'ask'
+            d.update(view='in',st=st,m=qr_rows(l) if st=='scan' else [],why={'expired':'The code is too old','rejected':'The sign-in was refused on the phone','needs_login':'Please sign in with a new code'}.get(z,'The sign-in did not work')+(' ('+l['why']+')' if l.get('why') else ''))
+        elif WX['view']=='fast': d.update(view='fast',list=FAST)
+        else: to=WX.get('to'); u=WX.get('quote'); d.update(view='write',title='Comment' if to else 'Reply' if u else 'Write',to='Comment'+(' to '+to[2] if to[2] else '') if to else 'To '+((q.get('chat') or {}).get('name') or ''),quote='Reply to: '+u[1][:80] if u else '',text=WX['text'],q=NU.get('q',0),kbcn=MEM.get('kb','cn')=='cn',kb9=bool(MEM.get('kb9')),note=nt or '',vs=nu_vs())
     elif n=='sound': d.update(m=so_now())
     elif n=='ring': d.update(list=rings(),now=ring_now())
     elif n=='answer': ex=', '.join(map(str,vj_('answer_except',[]))); d.update(on=answering(),after=vj_('answer_after',20),line='It asks who is calling and why. Ads are dropped, real calls go to SMS and Telegram.'+(' Never answers '+ex+'.' if ex else ''))
@@ -1695,7 +1724,7 @@ def nu_win(s):
     return d
 def nu_tap(P):
     """the same as a tap into the middle of the old button"""
-    f=dict(power=ptap,music=mtap,guard=guard_tap,answer=ans_tap,sound=so_tap,ring=ring_tap,phone=ph_tap,wifi=wifi_tap).get(nu_name()); g=globals(); b=g['buzz']
+    f=dict(power=ptap,music=mtap,guard=guard_tap,answer=ans_tap,sound=so_tap,ring=ring_tap,phone=ph_tap,wifi=wifi_tap,wx=wx_tap).get(nu_name()); g=globals(); b=g['buzz']
     if not f: return
     g['buzz']=lambda *a:None
     try:
@@ -1743,11 +1772,13 @@ def nu_do(m):
         elif k=='ring' and v=='ring' and 0<=i<len(rings()): nu_tap(mid_(RP(i)))
         elif k=='wait' and v=='answer' and 0<=i<3: nu_tap(mid_(AD[i]))
         elif k=='bt' and v=='music' and BW['view'] and i<len(bts().get('devs',[])): BW['p']=i//BR; nu_tap(mid_(bt_rows()[i%BR]))
+        elif k=='fast' and v=='wx' and WX['view']=='fast' and 0<=i<len(FAST): nu_tap(mid_(FB(i)))
         elif k=='net' and v=='wifi' and i<len(nets()): WF['p']=i//ROWS; WF['kb']=''; WF['join'] or nu_tap((374,152+i%ROWS*66+33))
     elif o=='kbmode': mem(kb='cn' if m.get('cn') else 'en',kb9=bool(m.get('nine')))
     elif o=='kbclose': WF.update(kb='',text='')
     elif o=='wifi' and WF['kb'] and 8<=len(str(m.get('pw','')))<=63: WF['text']=m['pw']; wifi_join(WF['kb'],m['pw'])
     elif o=='text' and PH['view']=='write': PH['text']=str(m.get('t',''))[:480]; NU['q']=m.get('q',0); PH['note']=''
+    elif o=='text' and WX['view']=='write': WX.update(text=str(m.get('t',''))[:2000],parts=[]); NU['q']=m.get('q',0)
     elif o=='seen' and PH['view']:
         for x in phone().get('sms') or []: x['who']==m.get('who') and x.get('new') and ph_do(op='seen',id=x['id'])
     elif o=='del' and PH['view'] and any(x['id']==m.get('id') for x in phone().get('sms') or []): ph_do(op='delete',id=m['id'])
@@ -1783,7 +1814,7 @@ def ux_want():
 def ux_step(now,fd):
     """True: the native part has the screen"""
     if UX['up']: NU['slept']=False
-    who=TVW['view'] or ('ag' if AG['view'] else 'wx' if WX['view'] else 'home'); ux_slot(who)
+    who=TVW['view'] or ('ag' if AG['view'] else 'wx' if WX['view'] and not wx_skin() else 'home'); ux_slot(who)
     if UX['p'] and UX['fd']!=fd: ux_end(True)      # the touch glass came back as another device
     if fd is None or not ux_want():
         if UX['up']: ux_hide()
@@ -1937,7 +1968,7 @@ def ux_read():
         if o=='open': wx_open(m['id'])
         elif o=='leave' and WX['view']=='chat': wx_leave_chat()
         elif o=='mic': WX['view']='write'; vs_start()
-        elif o=='abc': WX['view']='write'; wx_kb()
+        elif o=='abc': WX['view']='write'; nu_ok() or wx_kb()
         elif o=='more': WX['view']='fast'
         elif o=='call': win_keep(); UX['call']=(m['id'],m.get('name') or 'this contact'); return True
         elif o=='reply': WX.update(view='write',quote=(m['id'],' '.join(m['x'].split()),m.get('who','')))
