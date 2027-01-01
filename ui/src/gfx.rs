@@ -5,6 +5,9 @@ pub const W: u32 = 748;
 pub const H: u32 = 720;
 #[derive(Clone, Copy)]
 pub struct C(pub u8, pub u8, pub u8, pub f32);
+/// the letters of the Cinema look (Manrope, SIL Open Font License, see font/OFL-Manrope.txt)
+const MANROPE: [&[u8]; 6] = [include_bytes!("font/Manrope_300Light.ttf"), include_bytes!("font/Manrope_400Regular.ttf"), include_bytes!("font/Manrope_500Medium.ttf"), include_bytes!("font/Manrope_600SemiBold.ttf"), include_bytes!("font/Manrope_700Bold.ttf"), include_bytes!("font/Manrope_800ExtraBold.ttf")];
+pub const SUNNY: u32 = 0xffc53d; pub const PLATE: u32 = 0x1c1c1e; pub const NIGHT: u32 = 0x0b0b0c;
 pub const WHITE: C = C(255, 255, 255, 1.);
 impl C {
     pub fn a(self, a: f32) -> C { C(self.0, self.1, self.2, self.3 * a) }
@@ -14,7 +17,7 @@ pub fn hex(v: u32) -> C { C((v >> 16) as u8, (v >> 8) as u8, v as u8, 1.) }
 #[derive(Clone, Copy, PartialEq)]
 pub enum A { L, M, R }
 /// k, ox, oy: everything is drawn a little smaller around the middle, so nothing lies under the round corners
-pub struct Gfx { pub p: Pixmap, fs: FontSystem, sw: SwashCache, pub k: f32, pub ox: f32, pub oy: f32 }
+pub struct Gfx { pub p: Pixmap, fs: FontSystem, sw: SwashCache, pub k: f32, pub ox: f32, pub oy: f32, pub ff: &'static str }
 fn paint(c: C) -> Paint<'static> { let mut p = Paint::default(); p.set_color(c.sk()); p.anti_alias = true; p }
 /// a corner that is rounder than a circle arc: runs softly into the sides
 pub fn squircle(x: f32, y: f32, w: f32, h: f32, r: f32) -> Path {
@@ -39,12 +42,13 @@ pub fn path(s: &str) -> Path {
 }
 impl Gfx {
     /// without letters
-    pub fn bare() -> Self { let db = cosmic_text::fontdb::Database::new(); Gfx { p: Pixmap::new(W, H).unwrap(), fs: FontSystem::new_with_locale_and_db("en-US".into(), db), sw: SwashCache::new(), k: 1., ox: 0., oy: 0. } }
+    pub fn bare() -> Self { let db = cosmic_text::fontdb::Database::new(); Gfx { p: Pixmap::new(W, H).unwrap(), fs: FontSystem::new_with_locale_and_db("en-US".into(), db), sw: SwashCache::new(), k: 1., ox: 0., oy: 0., ff: "Inter" } }
     pub fn new() -> Self {
         let mut db = cosmic_text::fontdb::Database::new();
         for d in ["/usr/share/fonts/opentype/inter", "/usr/share/fonts/truetype/inter"] { db.load_fonts_dir(d) }
         for f in ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf"] { let _ = db.load_font_file(f); }
-        db.set_sans_serif_family("Inter"); let fs = FontSystem::new_with_locale_and_db("en-US".into(), db); Gfx { p: Pixmap::new(W, H).unwrap(), fs, sw: SwashCache::new(), k: 1., ox: 0., oy: 0. }
+        for f in MANROPE { db.load_font_data(f.to_vec()) }
+        db.set_sans_serif_family("Inter"); let fs = FontSystem::new_with_locale_and_db("en-US".into(), db); Gfx { p: Pixmap::new(W, H).unwrap(), fs, sw: SwashCache::new(), k: 1., ox: 0., oy: 0., ff: "Inter" }
     }
     pub fn t(&self) -> Transform { Transform::from_row(self.k, 0., 0., self.k, self.ox, self.oy) }
     pub fn blank(&mut self, w: u32, h: u32) -> Pixmap { std::mem::replace(&mut self.p, Pixmap::new(w, h).unwrap()) }
@@ -71,16 +75,10 @@ impl Gfx {
         let mut b = PathBuilder::new(); let n = 48; for i in 0..=n { let a = (from + (to - from) * i as f32 / n as f32).to_radians(); let (x, y) = (cx + r * a.cos(), cy + r * a.sin()); if i == 0 { b.move_to(x, y) } else { b.line_to(x, y) } }
         self.line(&b.finish().unwrap(), w, c, Transform::identity())
     }
-    /// frosted glass: what lies below, blurred, inside a shape. soft = the blurred picture
-    pub fn frost(&mut self, soft: &Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, tint: C) {
-        let t = self.t(); let mut m = Mask::new(W, H).unwrap(); m.fill_path(&squircle(x, y, w, h, r), FillRule::Winding, true, t);
-        self.p.draw_pixmap(0, 0, soft.as_ref(), &PixmapPaint::default(), Transform::identity(), Some(&m)); self.rr(x, y, w, h, r, tint);
-        self.line(&squircle(x + 0.75, y + 0.75, w - 1.5, h - 1.5, r), 1.2, WHITE.a(0.10), Transform::identity());
-    }
     pub fn text(&mut self, s: &str, x: f32, y: f32, z: f32, wt: u16, c: C, al: A, max: f32) -> f32 {
         let (x, y, z, max) = (x * self.k + self.ox, y * self.k + self.oy, z * self.k, max * self.k);
         let mut b = Buffer::new(&mut self.fs, Metrics::new(z, z * 1.25)); b.set_wrap(Wrap::None); b.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))); b.set_size(Some(max), None);
-        b.set_text(s, &Attrs::new().family(if s.chars().any(|q| q > '\u{2e7f}') { Family::Name("Noto Sans CJK SC") } else { Family::SansSerif }).weight(Weight(if s.is_ascii() { wt } else if wt > 550 { 700 } else { 400 })), Shaping::Advanced, Some(Align::Left)); b.shape_until_scroll(&mut self.fs, false);
+        b.set_text(s, &Attrs::new().family(if s.chars().any(|q| q > '\u{2e7f}') { Family::Name("Noto Sans CJK SC") } else { Family::Name(self.ff) }).weight(Weight(if s.is_ascii() { wt } else if wt > 550 { 700 } else { 400 })), Shaping::Advanced, Some(Align::Left)); b.shape_until_scroll(&mut self.fs, false);
         let w = b.layout_runs().map(|r| r.line_w).fold(0., f32::max); let x0 = match al { A::L => x, A::M => x - w / 2., A::R => x - w }; let y0 = y - z * 0.98;
         let (pw, ph) = (self.p.width() as i32, self.p.height() as i32); let px = self.p.pixels_mut();
         b.draw(&mut self.fs, &mut self.sw, TC::rgba(c.0, c.1, c.2, 255), |gx, gy, gw, gh, q| for i in 0..gw as i32 { for j in 0..gh as i32 {
@@ -95,7 +93,7 @@ impl Gfx {
         // too long: cut at the end of the last line that is allowed
         let mut s = s.to_string(); let old = lines > 0 && s.contains('\n'); let mut b; loop {
             b = Buffer::new(&mut self.fs, Metrics::new(z, lh)); b.set_wrap(Wrap::WordOrGlyph); if old { b.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines))); } b.set_size(Some(w), None);
-            b.set_text(&s, &Attrs::new().family(if s.chars().any(|q| q > '\u{2e7f}') { Family::Name("Noto Sans CJK SC") } else { Family::SansSerif }).weight(Weight(if s.chars().all(|c| c.is_ascii() || c == '…') { wt } else if wt > 550 { 700 } else { 400 })), Shaping::Advanced, Some(match al { A::L => Align::Left, A::M => Align::Center, A::R => Align::Right })); b.shape_until_scroll(&mut self.fs, false);
+            b.set_text(&s, &Attrs::new().family(if s.chars().any(|q| q > '\u{2e7f}') { Family::Name("Noto Sans CJK SC") } else { Family::Name(self.ff) }).weight(Weight(if s.chars().all(|c| c.is_ascii() || c == '…') { wt } else if wt > 550 { 700 } else { 400 })), Shaping::Advanced, Some(match al { A::L => Align::Left, A::M => Align::Center, A::R => Align::Right })); b.shape_until_scroll(&mut self.fs, false);
             if lines == 0 || old || b.layout_runs().count() <= lines { break } let end = b.layout_runs().nth(lines - 1).and_then(|r| r.glyphs.iter().map(|g| g.end).max()).unwrap_or(0).min(s.len()); let cut = end < s.trim_end_matches('…').len(); let mut q: String = s[..end].trim_end_matches('…').to_string(); if !cut || s.ends_with('…') { q.pop(); } q.pop(); q.pop(); if q.is_empty() { break } s = format!("{}…", q.trim_end()); }
         let (mut mw, mut n) = (0f32, 0); for r in b.layout_runs() { mw = mw.max(r.line_w); n += 1; } if let Some(c) = c { let (pw, ph) = (self.p.width() as i32, self.p.height() as i32); let px = self.p.pixels_mut();
             b.draw(&mut self.fs, &mut self.sw, TC::rgba(c.0, c.1, c.2, 255), |gx, gy, gw, gh, q| for i in 0..gw as i32 { for j in 0..gh as i32 { let (u, v) = (px_.round() as i32 + gx + i, py_.round() as i32 + gy + j); if u < 0 || v < 0 || u >= pw || v >= ph { continue } let a = q.a() as f32 / 255. * c.3; if a <= 0. { continue }
