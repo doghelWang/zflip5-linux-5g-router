@@ -1958,6 +1958,7 @@ def ux_read():
             continue
         if UX['who']=='home': nu_do(m); continue
         if o=='close': return True
+        if UX['who']=='yt' and o=='bright': UX['flash']=bool(m.get('on'))
         if UX['who']=='yt' and o=='kbmode': mem(kb='cn' if m.get('cn') else 'en',kb9=bool(m.get('nine')))
         if UX['who']=='tv' and o=='radio':
             UX['radio']=bool(m.get('on')); log('radio:','on' if m.get('on') else 'off'); m.get('on') and mus() in('playing','starting') and mus_do('pause')
@@ -2671,7 +2672,7 @@ def run():
         lim=max(off,90) if WX['view'] or WF['kb'] or QR['view'] or BW['view'] else off
         if lit and not down and now-act>lim: win_keep(); NU['dark']=True; leave(); shut=True; dark(); NU['dark']=False
         elif lit:
-            rot_on(); l=bri_lo if now-act>lim-8 else bri_hi
+            rot_on(); l=bri_lo if now-act>lim-8 else max(bri_hi,600) if UX.get('flash') and UX['who']=='yt' and UX['up'] else bri_hi
             if l!=level: bright(l); level=l
             if busy or now>=nxt:
                 s=read(); nxt=now+2; wx_keep()
