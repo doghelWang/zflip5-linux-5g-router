@@ -1830,7 +1830,7 @@ def ux_step(now,fd):
         if UX['fresh']: NU['sent']=''; UX['fresh']=False
         if not UX['up']: vid_off(); ux_say(flip=FLIP); nu_data(); ux_say(show=1,was=NU.pop('was','') or ''); UX.update(up=True,flip=FLIP); SH.update(view='page',hits=[],press=None)
         else: nu_data()
-    if who in('tv','cam','yt','en') and not UX['up']: UX.update(up=True,fresh=False,flip=FLIP); SH.update(view=who,hits=[],press=None); ux_say(flip=FLIP,wifi=wifi_state()[1],cn=MEM.get('kb','cn')=='cn',nine=bool(MEM.get('kb9'))); ux_say(show=1)
+    if who in('tv','cam','yt','en') and not UX['up']: UX.pop('rest',0); UX.update(up=True,fresh=False,flip=FLIP); SH.update(view=who,hits=[],press=None); ux_say(flip=FLIP,wifi=wifi_state()[1],cn=MEM.get('kb','cn')=='cn',nine=bool(MEM.get('kb9'))); ux_say(show=1)
     if not UX['up'] and who=='ag': UX.update(up=True,fresh=False,flip=FLIP); AG['said']=None; SH.update(view='ag',hits=[],press=None); ux_say(flip=FLIP); ux_say(show=1)
     if not UX['up']:
         ch=wx().get('chat') or {}; i=MEM.get('wx_in') or ch.get('id') or ''; n=next((c['name'] for c in (wx().get('chats') or [])+(wx().get('official') or []) if c['id']==i),ch.get('name','') if ch.get('id')==i else '')
@@ -1864,14 +1864,14 @@ def ux_hide():
     UX['buf']=b''; ux_grab()
 def yt_bye(p):
     def bye():
-        try: p.stdin.close(); p.wait(6)
+        try: p.stdin.close(); p.wait(10)
         except Exception: p.kill(); p.wait()
         p.stdout.close()
     threading.Thread(target=bye,daemon=True).start()
 def yt_gone(after=0):
     """the resting YouTube ends: its card was thrown away, or nobody came back"""
     q=SLOT.get('yt')
-    if q and q.get('p') and time.monotonic()-q.get('rest',0)>=after: SLOT.pop('yt'); log('YouTube ends'); yt_bye(q['p'])
+    if q and q.get('p') and time.monotonic()-q.setdefault('rest',time.monotonic())>=after: SLOT.pop('yt'); log('YouTube ends'); yt_bye(q['p'])
 def ux_end(force=False):
     if UX.get('who','home')=='home' and not force: return      # home stays
     if UX.get('who')=='tv' and not force and UX.get('radio') and (NU.get('dark') or not TVW['view']): return      # radio goes on in the dark
