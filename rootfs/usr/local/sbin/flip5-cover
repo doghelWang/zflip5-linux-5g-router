@@ -1876,6 +1876,7 @@ def yt_gone(after=0):
 def ux_end(force=False):
     if UX.get('who','home')=='home' and not force: return      # home stays
     if UX.get('who')=='tv' and not force and UX.get('radio') and (NU.get('dark') or not TVW['view']): return      # radio goes on in the dark
+    if UX.get('who')=='yt' and not force and UX.get('radio') and NU.get('dark'): return      # the film's sound goes on in the dark
     if UX['up']: ux_hide()
     if UX.get('who')=='yt' and not force and UX['p'] and UX['p'].poll() is None: UX['rest']=time.monotonic(); return      # it waits, frozen
     p=UX['p']; UX.update(p=None,fresh=True)
