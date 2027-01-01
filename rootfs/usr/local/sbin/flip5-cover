@@ -1612,11 +1612,12 @@ def ag_tick(now):
     except OSError: wx().get('state')=='on' and wx_do(op='code',since=AG['since'])
 # dark screen: every window is closed, only the programs behind go on. The power button brings the window back that was there
 BK=dict(v='',t=0.)
-def win_keep(): BK.update(v='tv' if TVW['view']=='tv' else 'ag' if AG['view'] else 'wx' if WX['view'] else 'music' if MW['view'] and not MW.get('solo') and mus() else '',t=time.time())
+def win_keep(): BK.update(v=TVW['view'] if TVW['view'] in('tv','yt') else 'ag' if AG['view'] else 'wx' if WX['view'] else 'music' if MW['view'] and not MW.get('solo') and mus() else '',t=time.time())
 def win_back():
     v=BK['v'] if time.time()-BK['t']<43200 else ''; BK['v']=''
     if v=='ag': ag_open()
     elif v=='tv': tv_open()
+    elif v=='yt': TVW['view']='yt'
     elif v=='wx': go_wx()
     elif v=='music' and mus(): MW.update(view=True)
 NUB='/opt/flip5-ui/flip5-ui'; NUA=[]; NU=dict(s=None,busy=None,bri=220,t=-99.,slow={},sent='',plug=None); SLOT={}
@@ -1968,8 +1969,8 @@ def ux_read():
         if o=='close': return True
         if UX['who']=='yt' and o=='bright': UX['flash']=bool(m.get('on'))
         if UX['who']=='yt' and o=='kbmode': mem(kb='cn' if m.get('cn') else 'en',kb9=bool(m.get('nine')))
-        if UX['who']=='tv' and o=='radio':
-            UX['radio']=bool(m.get('on')); log('radio:','on' if m.get('on') else 'off'); m.get('on') and mus() in('playing','starting') and mus_do('pause')
+        if UX['who'] in('tv','yt') and o=='radio':
+            UX['radio']=bool(m.get('on')); log('radio:' if UX['who']=='tv' else 'YouTube plays:','on' if m.get('on') else 'off'); m.get('on') and mus() in('playing','starting') and mus_do('pause')
         if UX['who'] in('tv','cam','yt','en'): continue
         if UX['who']=='ag':
             if o=='mic': vs_start(); AG['said']=None
