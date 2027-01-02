@@ -7,7 +7,13 @@
   flip5-cover size 85       page size in percent, 60 to 100 (touch follows; the camera view stays full size)
   flip5-cover preview FILE  draw the page into a PNG
 The screen goes dark after a minute (setting "off_after" in /etc/flip5/cover.json, seconds); only the power button wakes it: a pocket or a hand must not."""
-import cairo,fcntl,glob,json,math,os,select,signal,socket,struct,subprocess,sys,threading,time,mmap
+import cairo,fcntl,glob,importlib.util,json,math,os,select,signal,socket,struct,subprocess,sys,threading,time,mmap
+def _load_asrc():
+    for p in('/usr/local/sbin/flip5-audio-sources.py',os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','music','audio_sources.py')):
+        if os.path.isfile(p):
+            sp=importlib.util.spec_from_file_location('flip5_audio_sources',p); m=importlib.util.module_from_spec(sp); sp.loader.exec_module(m); return m
+    return None
+ASRC=_load_asrc()
 W,H=748,720; N='/var/lib/flip5/cover-starts'; DBG='/sys/bus/mipi-dsi/devices/ae96000.dsi.0/dbg'; OK='/run/flip5-cover.ok'; LOADED='/run/flip5-cover.loaded'
 BAT='/sys/class/power_supply/max170xx_battery/'; AT=lambda i:(24+i%4*178,132+i//4*186,166,176); TL=lambda i:(24+i%2*358,136+i//2*138,342,116); BTN=TL(2); CL=(24,586,170,110); CR=(554,586,170,110); SHT=(374,634,62)
 # the page: status line on top; first screen: apps, twelve on each; last screen: switches (TL = their places)
@@ -217,7 +223,58 @@ def i_pause(c,x,y,col,q=24):
 def i_stop(c,x,y,col,q=22): box(c,x-q,y-q,q*2,q*2,6,col)
 def i_next(c,x,y,col,q=22): i_play(c,x-5,y,col,q); box(c,x+q*.86,y-q,7,q*2,2,col)
 # ---- music window: flip5-music plays (YouTube through ytm and mpv), this only shows it and passes the taps on
-MW=dict(view=False,t=0.,want=''); MJ='/run/flip5-music/state.json'; M1=(24,424,218,132); M2=(265,424,218,132); M3=(506,424,218,132); M4=(24,586,700,104); M5=(265,424,459,132); M6=(24,586,340,104); M7=(384,586,340,104); N1=(24,586,214,104); N2=(254,586,150,104); N3=(420,586,304,104); M8=(536,84,188,74); SAVE=20; TR='/var/lib/flip5/music'
+MW=dict(view=False,t=0.,want='',tab='play',mprev_tab='play',sq='',skind='song',lpage=0,lq='',pod_name='',pod_url='',eps=[],eps_busy=False,eps_err='',eps_gen=0,pod_res=[],pod_q='',pod_busy=False,vsmode=''); MJ='/run/flip5-music/state.json'; M1=(24,424,218,132); M2=(265,424,218,132); M3=(506,424,218,132); M4=(24,586,700,104); M5=(265,424,459,132); M6=(24,586,340,104); M7=(384,586,340,104); N1=(24,586,214,104); N2=(254,586,150,104); N3=(420,586,304,104); M8=(536,84,188,74); SAVE=20; TR='/var/lib/flip5/music'
+_LOC=[0.,'',[]]
+def local_songs(q=''):
+    """Return [(vid, title, artist), ...] for cached tracks on phone, named newest first."""
+    now=time.monotonic(); ql=(q or '').strip().lower()
+    if now-_LOC[0]<4 and _LOC[1]==ql: return _LOC[2]
+    try: meta=json.load(open(os.path.join(os.path.dirname(TR), 'flip5-music.json')))
+    except Exception: meta={}
+    rows=[]
+    try:
+        for fn in os.listdir(TR):
+            if fn[:1]=='.': continue
+            p=os.path.join(TR,fn)
+            if not os.path.isfile(p): continue
+            vid=fn.rsplit('.',1)[0]
+            if len(vid)!=11: continue
+            raw=(meta.get(vid,{}).get('title') or '').strip()
+            named=bool(raw and raw!=vid)
+            if ' / ' in raw: tt,ar=raw.rsplit(' / ',1)
+            else: tt,ar=(raw or vid),('已缓存歌曲' if not named else '')
+            if ql and ql not in tt.lower() and ql not in ar.lower(): continue
+            try: mt=os.path.getmtime(p)
+            except OSError: mt=0
+            rows.append((0 if named else 1,-mt,vid,tt,ar))
+    except OSError: pass
+    rows.sort()
+    out=[(v,t,a) for _,_,v,t,a in rows]
+    _LOC[:]=[now,ql,out]; return out
+_CAT=[0.,[],[]]
+def mus_cat():
+    now=time.monotonic()
+    if now-_CAT[0]>60 or not _CAT[1]:
+        r,p=ASRC.load_catalog() if ASRC else ([],[]); _CAT[:]=[now,r,p]
+    return _CAT[1],_CAT[2]
+def mus_open_pod(name,url):
+    gen=MW['eps_gen']+1; MW.update(tab='eps',pod_name=name,pod_url=url,eps=[],eps_busy=True,eps_err='',eps_gen=gen)
+    def _run():
+        try:
+            eps=ASRC.fetch_episodes(url,limit=20) if ASRC else []
+            if MW['eps_gen']==gen: MW.update(eps=eps,eps_busy=False,eps_err='' if eps else '暂无可播单集，请稍后再试')
+        except Exception as e:
+            if MW['eps_gen']==gen: MW.update(eps=[],eps_busy=False,eps_err='拉取播客失败：'+str(e)[:48])
+    threading.Thread(target=_run,daemon=True).start()
+def mus_pod_search(q):
+    q=q.strip(); gen=MW['eps_gen']+1; MW.update(tab='pod',pod_q=q,pod_res=[],pod_busy=True,eps_gen=gen)
+    def _run():
+        try:
+            res=ASRC.search_podcasts(q,limit=8) if ASRC else []
+            if MW['eps_gen']==gen: MW.update(pod_res=res,pod_busy=False)
+        except Exception:
+            if MW['eps_gen']==gen: MW.update(pod_res=[],pod_busy=False)
+    threading.Thread(target=_run,daemon=True).start()
 def saving():
     """what the download says; {} = none"""
     try: return json.load(open('/run/flip5-music-dl/state.json'))
@@ -253,7 +310,17 @@ def vs_event(e):
         if t and PH['view']: ph_words(t)
         elif t and AG['view']: ux_say(words=t)
         elif t and WX['view']: wx_say(t)
-        elif t: MW['ask']=t; mus_do('start',t)
+        elif t:
+            vm=MW.get('vsmode',''); MW['vsmode']=''
+            if vm=='pod' or MW.get('tab') in('pod','eps') or t.startswith(('播客','搜播客','听播客')):
+                q_=t
+                for pre in('搜索播客','搜播客','听播客','播客'):
+                    if q_.startswith(pre): q_=q_[len(pre):].strip()
+                mus_pod_search(q_ or t)
+            else:
+                radios,_=mus_cat(); tl=t.lower(); rhit=next((i for i,r in enumerate(radios) if tl in r['name'].lower() or r['name'].lower() in tl),None)
+                if rhit is not None: MW['tab']='play'; mus_do('radio',str(rhit))
+                else: MW['tab']='play'; MW['ask']=t; mus_do('start',t)
         else: VS.update(s='none',text='',t=time.monotonic())
 def vs_read():
     try: b=os.read(VS['p'].stdout.fileno(),65536)
@@ -304,14 +371,14 @@ def bt_tap(P):
             BW['off']=''; bt_do(op='disconnect' if d['connected'] else 'connect',dev=d['mac']); return
 def i_mic(c,x,y,col):
     pen(c,col,5.5); c.set_source_rgb(*col); c.arc(x,y-14,9,3.1416,0); c.arc(x,y+2,9,0,3.1416); c.close_path(); c.fill(); c.new_path(); c.arc(x,y+1,18,.15,2.99); c.stroke(); c.move_to(x,y+19); c.line_to(x,y+28); c.move_to(x-10,y+28); c.line_to(x+10,y+28); c.stroke()
-def mus_do(*a): a[0] in('start','resume','next','prev') and radio_off(); MW['ask']=MW.get('ask','') if a[0]=='start' and a[1:] else ''; log('music:',*a); subprocess.Popen(['/usr/local/sbin/flip5-music',*a],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); MW.update(t=time.monotonic(),want=a[0])
+def mus_do(*a): a[0] in('start','resume','next','prev','radio','podcast','yt','playid','shuffle') and (radio_off(),yt_pause()); MW['ask']=MW.get('ask','') if a[0]=='start' and a[1:] else ''; log('music:',a[0],a[1][:60] if len(a)>1 else ''); subprocess.Popen(['/usr/local/sbin/flip5-music',*a],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); MW.update(t=time.monotonic(),want=a[0] if a[0] not in('seek',) else '')
 def mus_now():
     """state to show: for a moment what was asked for, until the program follows"""
     q=music(); st=q.get('state','off')
     if MW['want']:
-        d={'start':st not in('off','error'),'resume':st in('playing','starting','waiting'),'pause':st=='paused','stop':st=='off','next':True}[MW['want']]
+        d={'start':st not in('off','error'),'yt':st not in('off','error'),'playid':st not in('off','error'),'shuffle':st not in('off','error'),'radio':st not in('off','error'),'podcast':st not in('off','error'),'resume':st in('playing','starting','waiting'),'pause':st=='paused','stop':st=='off','next':True,'prev':True}.get(MW['want'],True)
         if d or time.monotonic()-MW['t']>8: MW['want']=''
-        elif MW['want'] in('start','resume'): q=dict(q,state='starting',note='Connecting…'); st='starting'
+        elif MW['want'] in('start','yt','playid','shuffle','resume','radio','podcast'): q=dict(q,state='starting',note='Connecting…'); st='starting'
         elif MW['want']=='pause': st='paused'
         else: st='off'
     return st,q
@@ -701,7 +768,7 @@ def wifi_got():
             WF.update(mode=a['mode'],saved=a['saved'],ssid=a['ssid'] if a['mode']=='wifi' else ''); e=a.get('res')
             if WF['join'] and e and WF['n'] and e['n']==WF['n']:
                 if e['ok']: WF.update(text='',ssid=e['ssid'])
-                WF.update(join='',good=e['ok'],note='Connected' if e['ok'] else 'Wrong password?' if e['why'] else 'Could not join',bad='' if e['ok'] else e['ssid'])
+                WF.update(join='',good=e['ok'],note='Connected' if e['ok'] else 'No address from it' if e['why']=='address' else 'Wrong password?' if e['why'] else 'Could not join',bad='' if e['ok'] else e['ssid'])
         elif c in('add','join'):
             if a['ok']: WF['n']=a['n']
             else: WF.update(join='',note=a['msg'][:40],good=False)
@@ -872,6 +939,7 @@ def vol_step(d):
         with open('/run/flip5-volume.new','w') as f: json.dump({k:q[k] for k in('volume','volume_bt') if k in q},f)
         os.replace('/run/flip5-volume.new','/run/flip5-volume')      # for the music, which may not read /etc/flip5
     except OSError as e: log('volume:',e)
+    (SLOT.get('yt') or {}).get('radio') and yt_say(vol=n/10)
 def vol_open():
     for p in glob.glob('/sys/class/input/event*'):
         if rd(p+'/device/name') in('pmic_resin','gpio-keys'):
@@ -949,7 +1017,13 @@ def a_talk(c,x,y,s):
     if os.path.exists('/run/flip5-wake'): c.new_path(); c.arc(x-60,y-31,8,0,6.2832); c.set_source_rgb(*GREEN); c.fill()      # the microphone listens for "Hello Claude"
 def i_bell(c,x,y,col,k=1):
     c.save(); c.translate(x,y); c.scale(k,k); c.new_path(); c.move_to(-30,18); c.curve_to(-18,8,-24,-32,0,-32); c.curve_to(24,-32,18,8,30,18); c.close_path(); c.set_source_rgb(*col); c.fill(); c.arc(0,24,8,0,3.1416); c.fill(); c.arc(0,-33,5,0,6.2832); c.fill(); c.restore()
-def go_music(): MW.update(view=True); subprocess.Popen(['/usr/local/sbin/flip5-music','warm'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); mus() or mus_do('start')
+_WARM_T=[0.]
+def go_music():
+    MW.update(view=True)
+    now=time.monotonic()
+    if not mus() and now-_WARM_T[0]>120:
+        _WARM_T[0]=now; subprocess.Popen(['/usr/local/sbin/flip5-music','warm'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    mus() or mus_do('start')
 def i_agy(c,x,y):
     """something that floats: a ball above its shadow, with an orbit"""
     pen(c,(.62,.66,1),5); c.save(); c.translate(x,y-5); c.rotate(-.42); c.scale(1,.36); c.arc(0,0,38,0,6.2832); c.restore(); c.stroke(); c.arc(x,y-5,17,0,6.2832); c.set_source_rgb(.86,.89,1); c.fill(); c.save(); c.translate(x,y+31); c.scale(1,.22); c.arc(0,0,22,0,6.2832); c.restore(); c.set_source_rgb(.36,.40,.78); c.fill()
@@ -974,8 +1048,6 @@ AP=dict(p=0)
 ORDER='Assistant Antigravity WeChat Music Call SMS Camera Battery Earphones Sound Ringtone'.split()+['']
 TILES={a[0]:a[3] for a in APPS if a[0] in('Answering','Guard','Power')}; APPS[:]=[a for a in APPS if a[0] not in TILES]
 APPS=[a for a in APPS if a[0] not in('WeChat','Antigravity') or os.path.exists({'WeChat':'/opt/wechat/wx','Antigravity':'/usr/local/sbin/flip5-agyd'}[a[0]])]
-NEED=dict(Call='phone',SMS='phone',Ringtone='phone',Music='music',Earphones='bt',Assistant='voice',Answering='voice',Guard='watch')      # an icon needs its program
-APPS=[a for a in APPS if a[0] not in NEED or os.path.exists('/usr/local/sbin/flip5-'+NEED[a[0]])]; TILES={n:f for n,f in TILES.items() if n not in NEED or os.path.exists('/usr/local/sbin/flip5-'+NEED[n])}
 APPS.sort(key=lambda a:ORDER.index(a[0] if a[0] in ORDER else ''))
 def app_pages(): return (len(APPS)+11)//12+1      # the last one is for the switches
 def app_at(P):
@@ -1567,14 +1639,14 @@ def wx_voice():
     v=wx().get('voice') or {}
     if v.get('st')=='ready' and v.get('n')!=WX.get('vn'):
         WX['vn']=v['n']
-        if WX['view']=='chat' and time.monotonic()-WX['vt']<90: wx_hush(); WX['out']=subprocess.Popen(['/usr/local/sbin/flip5-wechat','play',WXR+'pic/voice.wav'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+        if WX['view']=='chat' and time.monotonic()-WX['vt']<90: wx_hush(); yt_pause(); WX['out']=subprocess.Popen(['/usr/local/sbin/flip5-wechat','play',WXR+'pic/voice.wav'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
 # The touch glass is held by this program alone (taps must not reach the remote desktop), so flip5-wxui gets the very same open line (pass_fds) and this one does not read while it is up.
 # lists and chats are drawn by flip5-wxui (native, reads the finger itself); login, speaking and typing stay here. Without it the old lists are used
 UXB='/opt/wechat/ui/flip5-wxui'; UXA=[]; UX=dict(p=None,fd=None,back=False,felt=False,up=False,buf=b'',bad=[],flip=None,vol=0.,fresh=True)
 def ux_say(**m):
     try: os.write(UX['p'].stdin.fileno(),json.dumps(m).encode()+b'\n'); return True
     except (OSError,AttributeError): return False
-# Antigravity: Google's own interface, made by flip5-agy.service (a user without rights); flip5-agui shows it and feels the finger. Speaking stays here
+# Antigravity: Google's own interface, made by flip5-agy.service (unprivileged user); flip5-agui shows it and feels the finger. Speaking stays here
 AG=dict(view=False,st='',t=0.,ask=0.,since=0.,said=None,tg=False,tge=''); AGB='/opt/flip5-agy/flip5-agui'; AGA=[]
 def ag_start(): subprocess.Popen(['systemctl','start','--no-block','flip5-agy'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 def ag_open(): UX['bad']=[]; vstop(); ag_start(); AG.update(view=True,st='start',t=time.monotonic(),since=time.time(),said=None)
@@ -1631,7 +1703,7 @@ def ux_slot(who):
     NU['was']={'wx':'WeChat','ag':'Antigravity','tv':'TV','cam':'Camera','yt':'YouTube','en':'English'}.get(old,'') if who=='home' and not NU.get('slept') and not WX['view'] else ''
     b=UX['back']; SLOT[old]=dict(UX); n=SLOT.pop(who,None) or dict(p=None,fd=None,back=False,felt=False,up=False,buf=b'',bad=[],flip=None,vol=0.,fresh=True); UX.clear(); UX.update(n); UX.update(who=who,back=b)
 TVW=dict(view=False); TVA=[]; CMA=[]; YTA=[]; ENA=[]; SKIN={'power','guard','answer','ring','sound','music','phone','qr','wifi','details','voice'}
-def tv_open(): mus() in('playing','starting') and not(SLOT.get('tv') or {}).get('radio') and mus_do('pause'); TVW['view']='tv'
+def tv_open(): yt_pause(); mus() in('playing','starting') and not(SLOT.get('tv') or {}).get('radio') and mus_do('pause'); TVW['view']='tv'
 def radio_off():
     """the radio that plays without its window ends"""
     if UX.get('who')=='tv' and not TVW['view'] and UX.get('radio'): UX['radio']=False; ux_end(True)
@@ -1642,8 +1714,33 @@ def radio_off():
         except Exception: q['p'].kill(); q['p'].wait()
         q['p'].stdout.close()
 def cam_new(): TVW['view']='cam'
-def en_open(): radio_off(); mus() in('playing','starting') and mus_do('pause'); TVW['view']='en'
+def en_open(): radio_off(); yt_pause(); mus() in('playing','starting') and mus_do('pause'); TVW['view']='en'
 def yt_open(): radio_off(); mus() in('playing','starting') and mus_do('pause'); TVW['view']='yt'
+def yt_slot(): return UX if UX.get('who')=='yt' else SLOT.get('yt')
+def yt_say(**m):
+    q=yt_slot()
+    try: os.write(q['p'].stdin.fileno(),json.dumps(m).encode()+b'\n'); return True
+    except (OSError,AttributeError,TypeError,KeyError): return False
+def yt_pause():
+    q=yt_slot()
+    if q and q.get('p') and q.get('radio'):
+        q['radio']=False; q['title']=''; q['rest']=time.monotonic(); yt_say(pause=1); log('YouTube paused for other audio')
+def yt_bg_read():
+    q=SLOT.get('yt')
+    if not q or not q.get('p'): return
+    try: b=os.read(q['p'].stdout.fileno(),65536)
+    except BlockingIOError: return
+    except OSError: b=b''
+    if not b: SLOT.pop('yt',None); yt_bye(q['p']); log('YouTube ended in background'); return
+    *L,q['buf']=(q.get('buf',b'')+b).split(b'\n')
+    for l in L:
+        try: m=json.loads(l)
+        except ValueError: continue
+        if m.get('op')=='radio':
+            on=bool(m.get('on')); q['radio']=on; q['title']=str(m.get('title') or '') if on else ''
+            if not on: q['rest']=time.monotonic()
+            log('YouTube background:','on' if on else 'off',q['title'][:40])
+            on and mus() in('playing','starting') and mus_do('pause')
 def tvwin(c,dx=0,dy=0): c.set_source_rgb(0,0,0); c.paint(); c.translate(dx,dy); small(c); text(c,{'tv':'TV','yt':'YouTube','en':'English'}.get(TVW['view'],'Camera'),374,360,44,WHITE,True,'c')
 def nu_name():
     """the window that is open"""
@@ -1716,8 +1813,15 @@ def nu_win(s):
             g=x['connected']; t=x['error'] or ({'pairing':'Pairing…','connecting':'Connecting…'}.get(x['busy'],x['busy']) if x['busy'] else ('tap again to disconnect' if BW['off']==x['mac'] else 'tap to disconnect' if x['ready'] else 'connected, no music yet') if g else 'saved, tap to connect' if x['saved'] else 'new, tap to connect'); L.append(dict(name=x['name'],connected=g,battery=x.get('battery'),line=t))
         d.update(bt=True,solo=bool(MW.get('solo')),devs=L,scan=bool(bts().get('scan')),bton=bool(bts().get('on')))
     elif n=='music':
-        st,q=mus_now(); x=saving(); ds=x.get('state') or ('saving' if MW.get('dl',0)>now else '')
-        d.update(st=st,title=q.get('title') or '',artist=(q.get('artist') or '').split('\n')[0],note=q.get('note') or '',ask=MW.get('ask') or '',save=q.get('save') or '',pct=q.get('pct') or 0,pos=q.get('pos') or 0,len=q.get('len') or 0,songs=songs(),ear=bool(ear()),dls=ds,dlp=x.get('pos') or 0,dll=x.get('len') or SAVE,vs=nu_vs())
+        st,q=mus_now(); x=saving(); ds=x.get('state') or ('saving' if MW.get('dl',0)>now else ''); tab=MW.get('tab','play'); radios,pods=mus_cat()
+        d.update(kbcn=MEM.get('kb','cn')=='cn',kb9=bool(MEM.get('kb9')),view='write' if tab=='search' else '',tab=tab,kind=q.get('kind') or 'yt',vid=q.get('vid') or '',ridx=q.get('ridx',-1),st=st,title=q.get('title') or '',artist=(q.get('artist') or '').split('\n')[0],note=q.get('note') or '',ask=MW.get('ask') or '',save=q.get('save') or '',pct=q.get('pct') or 0,pos=q.get('pos') or 0,len=q.get('len') or 0,songs=songs(),ear=bool(ear()),dls=ds,dlp=x.get('pos') or 0,dll=x.get('len') or SAVE,vs=nu_vs())
+        if tab=='search': d.update(text=MW.get('sq',''),q=NU.get('q',0),skind=MW.get('skind','song'))
+        elif tab=='local':
+            L=local_songs(MW.get('lq','')); ps=30; pages=max(1,(len(L)+ps-1)//ps); pg=max(0,min(MW.get('lpage',0),pages-1)); MW['lpage']=pg
+            d.update(litems=[[v,t,a] for v,t,a in L[pg*ps:(pg+1)*ps]],ltotal=len(L),lpage=pg,lpages=pages,lq=MW.get('lq',''))
+        elif tab=='radio': d['radios']=[[r['name'],r['sub']] for r in radios]
+        elif tab=='pod': d.update(pods=[[p['name'],p['sub']] for p in pods],pod_q=MW.get('pod_q',''),pod_busy=bool(MW.get('pod_busy')),pod_res=[[p['name'],p['sub']] for p in MW.get('pod_res') or []])
+        elif tab=='eps': d.update(pod_name=MW.get('pod_name',''),eps_busy=bool(MW.get('eps_busy')),eps_err=MW.get('eps_err',''),eps=[[e['title'],e.get('date',''),e.get('dur','')] for e in (MW.get('eps') or [])[:20]])
     elif n=='phone':
         q=phone(); k=q.get('call') or None; d.update(kbcn=MEM.get('kb','cn')=='cn',kb9=bool(MEM.get('kb9')),view=PH['view'],num=PH['num'],nice=nice(PH['num']),last=q.get('last') or MEM.get('last') or '',text=PH['text'],q=NU.get('q',0),note=PH['note'] if now-PH['nt']<8 else '',keys=bool(PH['q']),going=bool(wxgo()),vs=nu_vs())
         if PH['view'] in('sms','read'): d['sms']=[dict(id=m['id'],id_who=m['who'],who=nice(m['who']),text=m['text'],at=clock_of(m['t']),out=bool(m['out']),new=bool(m.get('new')),bad=bool(m.get('bad')),busy=bool(m.get('busy'))) for m in q.get('sms') or []]
@@ -1745,8 +1849,9 @@ def nu_data():
         t=time.time(); H_=BA['h']; q=H_[::max(1,len(H_)//110)]
         NU.update(t=now,plug=s['plug'],slow=dict(w=round(n['w'],1),chg=n['chg'],left=round(n['h'] or 0,1),hl=h,hist=[[round((t-x[0])/60),x[1],x[3]] for x in q],cpu=s['cpu'] or 0,temp=s['temp']))
     c=next((d.get('name') or 'Earphones' for d in bts().get('devs',[]) if d.get('connected')),''); P=phone(); new=[m for m in P.get('sms') or [] if m.get('new') and not m.get('out')]; m=max(new,key=lambda m:m.get('t') or 0) if new else None
+    yq=SLOT.get('yt') or {}; yton=yq.get('title') or ('Playing' if yq.get('radio') else '') if yq.get('radio') else ''
     d=dict(NU['slow'],bat=s['bat'],plug=s['plug'],lim=blimit(),wifi=s['wifi'],wn=s['names'][0],hn=s['names'][1],px=s['proxy'],busy=NU['busy'] or '',cl=[a for a,_ in s['cl']],bt=c,snd=so_now(),vol=vol_get(),bri=NU['bri'],guard=guard_on(),ans=answering(),hello=waking(),
-        sms=P.get('unread') or 0,last=[m.get('who') or 'New message',' '.join((m.get('text') or '').split())[:90]] if m else None,wx=wx().get('unread') or 0,call=in_call(),mob={k:MOB[k] for k in('st','bars','op','tech')},win=nu_win(s),apps=[a[0] for a in APPS]+list(TILES))
+        sms=P.get('unread') or 0,last=[m.get('who') or 'New message',' '.join((m.get('text') or '').split())[:90]] if m else None,wx=wx().get('unread') or 0,call=in_call(),yt=yton,mob={k:MOB[k] for k in('st','bars','op','tech')},win=nu_win(s),apps=[a[0] for a in APPS]+list(TILES))
     k=json.dumps(d,sort_keys=True)
     if k!=NU['sent'] and ux_say(d=d): NU['sent']=k
 def mid_(b): return b[0]+b[2]/2,b[1]+b[3]/2
@@ -1756,8 +1861,10 @@ def nu_do(m):
     if o=='open':
         f={'Code':qr_open,'Devices':lambda:DW.update(view=True,p=0),'Wi-Fi':wifi_open,**TILES,**{a[0]:a[3] for a in APPS}}.get(m.get('n'))
         if f:
-            any_view() and NU['lv'](); x,y,w_,h=m['r']; SH.update(view='splash' if m.get('splash') else 'page',src=(773-y-h,x,h,w_) if FLIP else (y,748-x-w_,h,w_)); NU['woke']=True; f()
-    elif o=='leave': NU['leave']=True
+            # Clear pending `leave` and reset `NU['wn']` so every `open` allocates a strictly newer `wid`
+            # (prevents `wid == self.gone` from tripping flip5-ui's 2.5 s pending-window auto-close timeout).
+            NU.pop('leave',None); any_view() and NU['lv'](); NU['wn']=''; x,y,w_,h=m['r']; SH.update(view='splash' if m.get('splash') else 'page',src=(773-y-h,x,h,w_) if FLIP else (y,748-x-w_,h,w_)); NU['woke']=True; f()
+    elif o=='leave': NU['leave']=True; NU['wn']=''
     elif o=='endapp':      # its card was thrown away
         n=m.get('n'); log('card thrown away:',n)
         if n=='YouTube': yt_gone()
@@ -1768,6 +1875,38 @@ def nu_do(m):
         if n=='SEND': nu_tap(mid_((261,586,463,104)))
         elif n=='DIAL': nu_tap(mid_((261,586,463,104)))
         elif n=='HU': PH.update(q=0,num=''); ph_do(op='hangup')
+        elif n=='MBACK':
+            t_=MW.get('tab','play')
+            MW['tab']=MW.get('mprev_tab','play') if t_=='search' else 'pod' if t_=='eps' else 'play'
+        elif n=='MKB': MW.update(mprev_tab=MW.get('tab','play'),tab='search',skind='song',sq='')
+        elif n=='MKBLOC': MW.update(mprev_tab='local',tab='search',skind='local',sq=MW.get('lq',''))
+        elif n=='MKBPOD': MW.update(mprev_tab=MW.get('tab','pod'),tab='search',skind='pod',sq='')
+        elif n=='MSKS': MW['skind']='song'
+        elif n=='MSKL': MW['skind']='local'
+        elif n=='MSKP': MW['skind']='pod'
+        elif n=='MLCLR': MW.update(lq='',lpage=0)
+        elif n=='MLPREV': MW['lpage']=max(0,MW.get('lpage',0)-1)
+        elif n=='MLNEXT':
+            L=local_songs(MW.get('lq','')); pages=max(1,(len(L)+29)//30); MW['lpage']=min(pages-1,MW.get('lpage',0)+1)
+        elif n=='MLSHUF': MW['tab']='play'; mus_do('shuffle')
+        elif n=='MSMIC': MW['vsmode']='pod' if MW.get('skind')=='pod' else ''; vs_start()
+        elif n=='MSEND':
+            q_=(MW.get('sq') or '').strip()
+            if MW.get('skind')=='local': MW.update(lq=q_,lpage=0,tab='local',sq='')
+            elif q_:
+                MW['sq']=''
+                if MW.get('skind')=='pod': mus_pod_search(q_)
+                else:
+                    radios,_=mus_cat(); tl=q_.lower(); rhit=next((i for i,r in enumerate(radios) if tl in r['name'].lower() or r['name'].lower() in tl),None)
+                    MW['tab']='play'
+                    if rhit is not None: mus_do('radio',str(rhit))
+                    else: MW['ask']=q_; mus_do('start',q_)
+        elif n=='MYT': MW['tab']='play'; mus_do('yt')
+        elif n=='M15B': mus_do('seek','-15')
+        elif n=='M30F': mus_do('seek','30')
+        elif n=='MPREV': mus_do('prev')
+        elif n=='MPSEARCH': MW['vsmode']='pod'; vs_start()
+        elif n=='MPCLR': MW.update(pod_res=[],pod_q='',pod_busy=False)
         elif isinstance(globals().get(n),tuple) and len(globals()[n])==4: nu_tap(mid_(globals()[n]))
     elif o=='pick':
         k,i=m.get('k'),int(m.get('i',0)); v=nu_name()
@@ -1776,6 +1915,24 @@ def nu_do(m):
         elif k=='ring' and v=='ring' and 0<=i<len(rings()): nu_tap(mid_(RP(i)))
         elif k=='wait' and v=='answer' and 0<=i<3: nu_tap(mid_(AD[i]))
         elif k=='bt' and v=='music' and BW['view'] and i<len(bts().get('devs',[])): BW['p']=i//BR; nu_tap(mid_(bt_rows()[i%BR]))
+        elif k=='mtab' and v=='music' and 0<=i<4: MW['tab']=('play','local','radio','pod')[i]
+        elif k=='loc' and v=='music':
+            L=local_songs(MW.get('lq','')); idx=MW.get('lpage',0)*30+i
+            if 0<=idx<len(L): MW['tab']='play'; mus_do('playid',L[idx][0])
+        elif k=='radio' and v=='music':
+            radios,_=mus_cat()
+            if 0<=i<len(radios): MW['tab']='play'; mus_do('radio',str(i))
+        elif k=='pod' and v=='music':
+            _,pods=mus_cat()
+            if 0<=i<len(pods): mus_open_pod(pods[i]['name'],pods[i]['url'])
+        elif k=='podr' and v=='music':
+            res=MW.get('pod_res') or []
+            if 0<=i<len(res): mus_open_pod(res[i]['name'],res[i]['url'])
+        elif k=='ep' and v=='music':
+            eps=MW.get('eps') or []
+            if 0<=i<len(eps):
+                ep=eps[i]; MW['tab']='play'
+                mus_do('podcast',json.dumps(dict(feed=MW.get('pod_url',''),show=MW.get('pod_name','播客'),idx=i,url=ep['url'],title=ep['title'],date=ep.get('date','')),ensure_ascii=False))
         elif k=='fast' and v=='wx' and WX['view']=='fast' and 0<=i<len(FAST): nu_tap(mid_(FB(i)))
         elif k=='net' and v=='wifi' and i<len(nets()): WF['p']=i//ROWS; WF['kb']=''; WF['join'] or nu_tap((374,152+i%ROWS*66+33))
     elif o=='kbmode': mem(kb='cn' if m.get('cn') else 'en',kb9=bool(m.get('nine')))
@@ -1783,6 +1940,7 @@ def nu_do(m):
     elif o=='wifi' and WF['kb'] and 8<=len(str(m.get('pw','')))<=63: WF['text']=m['pw']; wifi_join(WF['kb'],m['pw'])
     elif o=='text' and PH['view']=='write': PH['text']=str(m.get('t',''))[:480]; NU['q']=m.get('q',0); PH['note']=''
     elif o=='text' and WX['view']=='write': WX.update(text=str(m.get('t',''))[:2000],parts=[]); NU['q']=m.get('q',0)
+    elif o=='text' and MW['view'] and MW.get('tab')=='search': MW['sq']=str(m.get('t',''))[:100]; NU['q']=m.get('q',0)
     elif o=='seen' and PH['view']:
         for x in phone().get('sms') or []: x['who']==m.get('who') and x.get('new') and ph_do(op='seen',id=x['id'])
     elif o=='del' and PH['view'] and any(x['id']==m.get('id') for x in phone().get('sms') or []): ph_do(op='delete',id=m['id'])
@@ -1862,6 +2020,11 @@ def ux_hide():
                 q=os.read(UX['p'].stdout.fileno(),65536)
                 if not q: break
                 b+=q
+        if UX.get('who')=='yt':
+            for l in b.split(b'\n'):
+                try: m=json.loads(l)
+                except ValueError: continue
+                if m.get('op')=='radio': UX['radio']=bool(m.get('on')); UX['title']=str(m.get('title') or '') if UX['radio'] else ''
     UX['buf']=b''; ux_grab()
 def yt_bye(p):
     def bye():
@@ -1870,9 +2033,9 @@ def yt_bye(p):
         p.stdout.close()
     threading.Thread(target=bye,daemon=True).start()
 def yt_gone(after=0):
-    """the resting YouTube ends: its card was thrown away, or nobody came back"""
+    """the resting YouTube ends: its card was thrown away, or nobody came back while not playing"""
     q=SLOT.get('yt')
-    if q and q.get('p') and time.monotonic()-q.setdefault('rest',time.monotonic())>=after: SLOT.pop('yt'); log('YouTube ends'); yt_bye(q['p'])
+    if q and q.get('p') and (after==0 or not q.get('radio')) and time.monotonic()-q.setdefault('rest',time.monotonic())>=after: SLOT.pop('yt'); log('YouTube ends'); yt_bye(q['p'])
 def ux_end(force=False):
     if UX.get('who','home')=='home' and not force: return      # home stays
     if UX.get('who')=='tv' and not force and UX.get('radio') and (NU.get('dark') or not TVW['view']): return      # radio goes on in the dark
@@ -1891,7 +2054,7 @@ def rec_end():
     k=VM['k']; VM.update(k=None,buf=b'')
     if k: k.close()
 def rec_start(i):
-    rec_end(); vstop(); vs_stop(); wx_hush(); f=ALB+'voice.wav'; os.makedirs(ALB,0o700,exist_ok=True)
+    rec_end(); vstop(); vs_stop(); wx_hush(); yt_pause(); f=ALB+'voice.wav'; os.makedirs(ALB,0o700,exist_ok=True)
     try: k=socket.socket(socket.AF_UNIX); k.settimeout(1); k.connect('/run/flip5-hear.sock'); k.sendall(('record '+f+'\n').encode()); k.setblocking(False); VM.update(k=k,buf=b'',f=f,chat=i,send=False,t=time.monotonic())
     except OSError as e: log('voice message:',e); ux_say(recfail='The microphone is getting ready, please try again')
 def rec_stop(send):
@@ -1971,7 +2134,9 @@ def ux_read():
         if UX['who']=='yt' and o=='bright': UX['flash']=bool(m.get('on'))
         if UX['who']=='yt' and o=='kbmode': mem(kb='cn' if m.get('cn') else 'en',kb9=bool(m.get('nine')))
         if UX['who'] in('tv','yt') and o=='radio':
-            UX['radio']=bool(m.get('on')); log('radio:' if UX['who']=='tv' else 'YouTube plays:','on' if m.get('on') else 'off'); m.get('on') and mus() in('playing','starting') and mus_do('pause')
+            UX['radio']=bool(m.get('on'))
+            if UX['who']=='yt': UX['title']=str(m.get('title') or '') if UX['radio'] else ''
+            log('radio:' if UX['who']=='tv' else 'YouTube plays:','on' if m.get('on') else 'off'); m.get('on') and mus() in('playing','starting') and mus_do('pause')
         if UX['who'] in('tv','cam','yt','en'): continue
         if UX['who']=='ag':
             if o=='mic': vs_start(); AG['said']=None
@@ -2064,7 +2229,7 @@ def guard_switch():
     if time.monotonic()-HG['wt']>1.2:
         on=not guard_on(); buzz(32,80); HG.update(want=on,wt=time.monotonic()); log('tap: home guard','on' if on else 'off'); on and wj_set(rotate=(int(Q.get('rot') or 270) if not os.path.exists(CJ) else int(json.load(open(CJ)).get('rotate',270)))+180*FLIP); subprocess.Popen(['/usr/local/sbin/flip5-watch','on' if on else 'off'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 # ---- the assistant answers calls he does not take
-AW=dict(view=False); AS=(24,150,700,116); AD=[(24+i*240,400,220,104) for i in range(3)]; AT_=(10,20,30)
+AW=dict(view=False); AS=(24,150,700,116); AD=[(24+i*240,400,220,104) for i in range(3)]; AT_=(5,10,20)
 def vj_(k,d):
     try: return json.load(open(VJ)).get(k,d)
     except Exception: return d
@@ -2650,7 +2815,7 @@ def run():
     def leave():
         nonlocal woke
         if V['view'] or Q['view'] or DW['view'] or WF['view'] or QR['view'] or PW['view'] or MW['view'] or PH['view'] or RG['view'] or SO['view'] or BA['view'] or AW['view'] or HG['view'] or WX['view'] or AG['view'] or TVW['view']: woke=time.monotonic()      # a second touch right after closing does nothing
-        vstop(); V['view']=False; DW.update(view=False,p=0); wifi_close(); QR.update(view=False,m=[],pw=''); PW.update(view=False,ask=''); MW.update(view=False,solo=False); RG['view']=False; SO['view']=False; BA['view']=False; AW['view']=False; HG['view']=False; ag_close(); wx_close(); TVW['view'] and not(NU.get('dark') and UX.get('radio')) and ux_end(); TVW['view']=False; ring_hush(); vs_stop(); bt_close(); ph_close()
+        vstop(); V['view']=False; DW.update(view=False,p=0); wifi_close(); QR.update(view=False,m=[],pw=''); PW.update(view=False,ask=''); MW.update(view=False,solo=False,tab='play' if MW.get('tab')=='search' else MW.get('tab','play')); RG['view']=False; SO['view']=False; BA['view']=False; AW['view']=False; HG['view']=False; ag_close(); wx_close(); TVW['view'] and not(NU.get('dark') and UX.get('radio')) and ux_end(); TVW['view']=False; ring_hush(); vs_stop(); bt_close(); ph_close(); NU['wn']=''
         if Q['view'] or Q['p']: Q['wx']=''; cam_close()
     NU['lv']=leave
     def rest(on):
@@ -2717,7 +2882,9 @@ def run():
             elif Q['view'] and Q['s'] in('live','saving','writing'): shown=v          # the live picture draws itself; afterwards its last image stays
             elif v!=shown: show(vol_bar((lambda c:camview(c,Q)) if Q['view'] else (lambda c:pwin(c,dx-4,dy-4)) if PW['view'] else (lambda c:tvwin(c,dx-4,dy-4)) if TVW['view'] else (lambda c:agwin(c,dx-4,dy-4)) if AG['view'] else (lambda c:wxwin(c,dx-4,dy-4)) if WX['view'] else (lambda c:hwin(c,dx-4,dy-4)) if HG['view'] else (lambda c:awin(c,dx-4,dy-4)) if AW['view'] else (lambda c:rwin(c,dx-4,dy-4)) if RG['view'] else (lambda c:bawin(c,dx-4,dy-4)) if BA['view'] else (lambda c:swin(c,dx-4,dy-4)) if SO['view'] else (lambda c:mwin(c,dx-4,dy-4)) if MW['view'] else (lambda c:phwin(c,dx-4,dy-4)) if PH['view'] else (lambda c:qrwin(c,s,dx-4,dy-4)) if QR['view'] else (lambda c:wifi(c,s,dx-4,dy-4)) if WF['view'] else (lambda c:devs(c,rows(s),DW['p'],dx-4,dy-4)) if DW['view'] else (lambda c:talk(c,V,dx-4,dy-4)) if V['view'] else (lambda c:page(c,s,busy,dx-4,dy-4))),'bt' if v[:2]==('music','bt') else v[0]+':'+str(v[1]) if v[0] in('phone','wx') else v[0] if v[0] in WINS else 'talk' if V['view'] else 'page'); shown=v
         reap(); mb_lit(lit)
-        r,_,_=select.select([q for q in (None if UX['up'] else fd,pk,WX['ino'],UX['p'] and UX['p'].stdout.fileno(),VM['k'],*VO['fd'],*CF,WP[0],ROT['p'] and ROT['p'].stdout.fileno(),V['p'] and V['p'].stdout.fileno(),VS['p'] and VS['p'].stdout.fileno(),Q['p'] and Q['p'].stdout.fileno()) if q is not None],[],[],.04 if PK['rep'] else .1 if pkd or VO['d'] else (.1 if busy else .3 if now<VO['until'] or mt_on() else .5 if WF['view'] or PW['go'] or MW['view'] or PH['view'] or HG['view'] or BA['view'] or WX['view'] and not UX['up'] else 2) if lit else 2 if OLD else 30 if good else 5)
+        ytp=(SLOT.get('yt') or {}).get('p'); ytf=ytp.stdout.fileno() if ytp and ytp.poll() is None else None
+        r,_,_=select.select([q for q in (None if UX['up'] else fd,pk,WX['ino'],UX['p'] and UX['p'].stdout.fileno(),ytf,VM['k'],*VO['fd'],*CF,WP[0],ROT['p'] and ROT['p'].stdout.fileno(),V['p'] and V['p'].stdout.fileno(),VS['p'] and VS['p'].stdout.fileno(),Q['p'] and Q['p'].stdout.fileno()) if q is not None],[],[],.04 if PK['rep'] else .1 if pkd or VO['d'] else (.1 if busy else .3 if now<VO['until'] or mt_on() else .5 if WF['view'] or PW['go'] or MW['view'] or PH['view'] or HG['view'] or BA['view'] or WX['view'] and not UX['up'] else 2) if lit else 2 if OLD else 30 if good else 5)
+        if ytf is not None and ytf in r: yt_bg_read(); shown=None
         if ROT['p'] and ROT['p'].stdout.fileno() in r and rot_read(not Q['view'] and not down):
             UX['up'] or WV['up'] or anim_flip((lambda c:pwin(c,dx-4,dy-4)) if PW['view'] else (lambda c:tvwin(c,dx-4,dy-4)) if TVW['view'] else (lambda c:agwin(c,dx-4,dy-4)) if AG['view'] else (lambda c:wxwin(c,dx-4,dy-4)) if WX['view'] else (lambda c:hwin(c,dx-4,dy-4)) if HG['view'] else (lambda c:awin(c,dx-4,dy-4)) if AW['view'] else (lambda c:rwin(c,dx-4,dy-4)) if RG['view'] else (lambda c:bawin(c,dx-4,dy-4)) if BA['view'] else (lambda c:swin(c,dx-4,dy-4)) if SO['view'] else (lambda c:mwin(c,dx-4,dy-4)) if MW['view'] else (lambda c:phwin(c,dx-4,dy-4)) if PH['view'] else (lambda c:qrwin(c,s,dx-4,dy-4)) if QR['view'] else (lambda c:wifi(c,s,dx-4,dy-4)) if WF['view'] else (lambda c:devs(c,rows(s),DW['p'],dx-4,dy-4)) if DW['view'] else (lambda c:talk(c,V,dx-4,dy-4)) if V['view'] else (lambda c:page(c,s,busy,dx-4,dy-4)))
         if VM['k'] and VM['k'] in r: act=time.monotonic(); rec_read(); shown=None; continue

@@ -1,0 +1,14 @@
+[Unit]
+# started by the music and by saving songs; closes when neither runs
+StopWhenUnneeded=yes
+Description=Finds songs quickly for the music button
+After=flip5-assistant-proxy.service
+[Service]
+User=flip5  # set to your unprivileged audio user
+Environment=PATH=/opt/ytm-cli/bin:/usr/bin:/bin
+RuntimeDirectory=flip5-music-finder
+ExecStart=/usr/local/sbin/flip5-music-finder
+Restart=on-failure
+RestartSec=10
+Nice=3
+MemoryMax=700M

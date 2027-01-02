@@ -24,9 +24,11 @@ The outer screen now has the interface of a small phone, written in Rust: open a
 | **Outer screen** | Speeds, devices, battery, heat, hotspot switch, Wi-Fi list with keyboard, QR code for guests, turns with the phone |
 | **Always on** | Battery kept at 75 or 90 %, shows its health and cycles, heat limits, freeze guard, rescue system, restarts by itself |
 | **Power** | About 1 W with the screen dark and the hotspot on, about 6 h on battery in mixed use |
+| **VoLTE / VoNR calls & SMS** | IMS SIP registration (AKAv1-MD5 + IPSec ESP + QMI NAS cell-ID PANI), two-way AMR-WB audio, redesigned SMS card/bubble UI, and optional sandboxed AI call answering with Telegram forwarding |
+| **Media apps** | YouTube dark mobile UI with background playback; Music app with YouTube Music, browsable/filterable offline cached library, 18 public radio streams, Chinese podcast RSS + search, and 26/9-key Chinese/English keyboard search |
 | **Extras** | Graphics chip, sound, vibration, torch, sensors, ultrawide camera |
 
-Not working: inner screen (not tried here), main and front camera, fingerprint reader, phone calls.
+Not working: inner screen (not tried here), main and front camera, fingerprint reader.
 
 ## Before you start
 
@@ -73,7 +75,7 @@ Wi-Fi networks are chosen on the outer screen. Away from them the Wi-Fi radio re
 | `flip5d/` | background programs being moved from Python to Rust: data counter, temperature and battery history, battery saver. Build it, then install the one file as `flip5-usage`, `flip5-history`, `flip5-power` |
 | `keyboard/` | Chinese keyboard: finds out what the finger meant, words from Rime |
 | `kernel/` | extra modules and `build.sh` |
-| `rootfs/` | programs and services for Ubuntu |
+| `rootfs/` | programs and services for Ubuntu (modem/router, outer-screen controller, VoLTE/VoNR phone & AI answering, music/radio/podcast player) |
 | `rescue/` | small rescue system |
 | `tools/` | Wi-Fi board file, Ubuntu setup |
 | `docs/` | instructions and findings |

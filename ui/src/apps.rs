@@ -59,7 +59,7 @@ pub fn page(g: &mut Gfx, l: &Look) -> Drawn {
     let w = &l.d["win"]; let k = bg_key(w); let ink = WHITE; let tall = tall(g, l, w, k); let old = g.blank(W, tall); let mut p = P { g, l, v: vec![], ink }; let mut full = true;
     match s(w, "n") {
         "phone" => if w["call"].is_object() { call(&mut p, w) } else { match s(w, "view") { "sms" | "read" => { full = false; if l.loc.who.is_empty() { talks(&mut p, w) } else { talk(&mut p, w) } } "write" => write(&mut p, w), "to" => dial(&mut p, w, false), "wxask" => wxask(&mut p, w), _ => dial(&mut p, w, true) } },
-        "music" => if b(w, "bt") { full = false; ear(&mut p, w) } else if !s(&w["vs"], "s").is_empty() { p.hear(w, SUNNY, SUNNY, "Say a song or a singer") } else { music(&mut p, w) },
+        "music" => if b(w, "bt") { full = false; ear(&mut p, w) } else if !s(&w["vs"], "s").is_empty() { p.hear(w, SUNNY, SUNNY, if matches!(s(w, "tab"), "pod" | "eps") { "说出想搜的播客名字" } else { "Say a song, radio or singer" }) } else { if matches!(s(w, "tab"), "local" | "radio" | "pod" | "eps") { full = false; } music(&mut p, w) },
         "wifi" => if s(w, "kb").is_empty() { full = false; wifi(&mut p, w) } else { join(&mut p, w) }, "sound" => sound(&mut p, w), "ring" => { full = false; ring(&mut p, w) } "guard" => guard(&mut p, w), "answer" => answer(&mut p, w), "power" => power(&mut p, w), "qr" => qr(&mut p, w), "details" => { full = false; data(&mut p, w) } "voice" => voice(&mut p, w), "wx" => match s(w, "view") { "write" => write(&mut p, w), "fast" => fast(&mut p, w), _ => wxin(&mut p, w) }, "splash" => { let (i, _, _) = crate::pages::app_look(s(w, "app")); p.g.icon(i, 374., 300., 190., WHITE); let t = s(w, "app").to_string(); p.t(&t, 374., 470., 40., 700, 0.95, A::M, 500.) } _ => {}
     }
     let hits = std::mem::take(&mut p.v); let body = p.g.blank(W, H); let mut p = P { g: p.g, l, v: vec![], ink }; header(&mut p, w); let hh = std::mem::take(&mut p.v); let head = std::mem::replace(&mut p.g.p, old); Drawn { body, hits, head, hh, full }
@@ -67,20 +67,45 @@ pub fn page(g: &mut Gfx, l: &Look) -> Drawn {
 /// the app that a window belongs to; empty: it leaves no card
 pub fn app_name(w: &J) -> &'static str { match s(w, "n") { "phone" if w["call"].is_object() => "", "phone" => if matches!(s(w, "view"), "sms" | "read" | "write" | "to") { "SMS" } else { "Call" }, "music" => if b(w, "bt") { "Earphones" } else { "Music" }, "wifi" => "Wi-Fi", "sound" => "Sound", "ring" => "Ringtone", "guard" => "Guard", "answer" => "Answering", "voice" => "Assistant", "wx" => "WeChat", _ => "" } }
 /// where the scrolled part begins
-pub fn top_of(w: &J) -> f32 { if s(w, "n") == "wifi" && s(w, "kb").is_empty() || bg_key(w) == "ear" { 128. } else { TOP } }
+pub fn top_of(w: &J) -> f32 { if s(w, "n") == "wifi" && s(w, "kb").is_empty() || bg_key(w) == "ear" { 128. } else if s(w, "n") == "music" && !b(w, "bt") && s(&w["vs"], "s").is_empty() && s(w, "tab") != "search" { 142. } else { TOP } }
 /// the messages have a bar at the bottom, too
 pub fn foot(w: &J) -> bool { s(w, "n") == "phone" && !w["call"].is_object() && matches!(s(w, "view"), "sms" | "read") }
 /// the name is in the top line; a tap on it goes back
 fn header(p: &mut P, w: &J) {
-    let t: String = match s(w, "n") { "phone" if w["call"].is_object() => String::new(), "phone" => match s(w, "view") { "sms" | "read" if p.l.loc.who.is_empty() => "Messages".into(), "sms" | "read" => w["sms"].as_array().into_iter().flatten().find(|m| s(m, "id_who") == p.l.loc.who).map(|m| s(m, "who").to_string()).unwrap_or_default(), "write" => "New message".into(), "to" => "Send to".into(), "wxask" => "WeChat".into(), _ => "Call".into() }, "splash" => return, "music" => if b(w, "bt") { "Earphones".into() } else { "Music".into() }, "wifi" => if s(w, "kb").is_empty() { "Wi-Fi".into() } else { "Join".into() }, "sound" => "Sound".into(), "ring" => "Ringtone".into(), "guard" => "Guard".into(), "answer" => "Answering".into(), "qr" => "Join my hotspot".into(), "details" => "Data".into(), "power" => if s(w, "go").is_empty() { "Power".into() } else { return }, "voice" => "Assistant".into(), "wx" => match s(w, "view") { "write" => s(w, "title").into(), "fast" => "Quick words".into(), _ => "WeChat".into() }, _ => String::new() };
+    let t: String = match s(w, "n") { "phone" if w["call"].is_object() => String::new(), "phone" => match s(w, "view") { "sms" | "read" if p.l.loc.who.is_empty() => "Messages".into(), "sms" | "read" => w["sms"].as_array().into_iter().flatten().find(|m| s(m, "id_who") == p.l.loc.who).map(|m| s(m, "who").to_string()).unwrap_or_default(), "write" => "New message".into(), "to" => "Send to".into(), "wxask" => "WeChat".into(), _ => "Call".into() }, "splash" => return, "music" => if b(w, "bt") { "Earphones".into() } else if s(w, "tab") == "search" { match s(w, "skind") { "pod" => "搜索播客".into(), "local" => "筛选已缓存".into(), _ => "搜索音乐".into() } } else { "Music".into() }, "wifi" => if s(w, "kb").is_empty() { "Wi-Fi".into() } else { "Join".into() }, "sound" => "Sound".into(), "ring" => "Ringtone".into(), "guard" => "Guard".into(), "answer" => "Answering".into(), "qr" => "Join my hotspot".into(), "details" => "Data".into(), "power" => if s(w, "go").is_empty() { "Power".into() } else { return }, "voice" => "Assistant".into(), "wx" => match s(w, "view") { "write" => s(w, "title").into(), "fast" => "Quick words".into(), _ => "WeChat".into() }, _ => String::new() };
     bar(p.g, p.l, &t, p.ink); if !t.is_empty() { p.hit(0., 0., 300., 76., "back") }
-    let gi = WHITE.a(0.4); if foot(w) { let k = (p.g.k, p.g.ox, p.g.oy); let y = 578. * k.0 + k.2; (p.g.k, p.g.ox, p.g.oy) = (1., 0., 0.); p.g.rr(-60., y, 868., 260., 1., hex(0)); (p.g.k, p.g.ox, p.g.oy) = k; if p.l.loc.who.is_empty() { p.pill("New message", 160., 592., 428., 76., hex(SUNNY), hex(NIGHT), 31., "tap|Q3") } else { let id = format!("reply|{}", p.l.loc.who); p.pill("Reply", 160., 592., 428., 76., hex(SUNNY), hex(NIGHT), 31., &id) } p.hit(0., 580., 748., 6., "") } if s(w, "n") != "power" { grip(p.g, gi) }
+    // Pinned 4-tab Music top switcher (`播放 | 已缓存 | 电台 | 播客`), hidden during BT/voice/keyboard overlays.
+    if s(w, "n") == "music" && !b(w, "bt") && s(&w["vs"], "s").is_empty() && s(w, "tab") != "search" {
+        let tab = s(w, "tab"); let cur = if tab == "local" { 1 } else if tab == "radio" { 2 } else if matches!(tab, "pod" | "eps") { 3 } else { 0 };
+        p.g.rr(24., 74., 700., 58., 29., hex(PLATE));
+        for (i, label) in ["播放", "已缓存", "电台", "播客"].iter().enumerate() {
+            let x = 28. + i as f32 * 173.; let on = i == cur; let id = format!("pick|mtab|{i}");
+            if on { p.g.rr(x, 78., 172., 50., 25., hex(SUNNY)); } else if p.l.at(&id) > 0. { p.g.rr(x, 78., 172., 50., 25., WHITE.a(0.12)); }
+            p.g.text(label, x + 86., 113., 25., if on { 700 } else { 550 }, if on { hex(NIGHT) } else { WHITE.a(0.78) }, A::M, 160.);
+            p.hit(x, 72., 172., 62., &id);
+        }
+    }
+    // Bottom action bar for Messages with a 24 px top alpha-fade so scrolled cards/bubbles never clip abruptly.
+    let gi = WHITE.a(0.4); if foot(w) {
+        let k = (p.g.k, p.g.ox, p.g.oy); let yf = 576. * k.0 + k.2; let ys = 602. * k.0 + k.2; (p.g.k, p.g.ox, p.g.oy) = (1., 0., 0.);
+        if let Some(rf) = Rect::from_xywh(-20., yf, 788., (ys - yf).max(2.)) { p.g.grad(&PathBuilder::from_rect(rf), (0., yf), (0., ys), C(0, 0, 0, 0.), hex(0)); }
+        p.g.rr(-60., ys, 868., 220., 1., hex(0)); (p.g.k, p.g.ox, p.g.oy) = k;
+        if p.l.loc.who.is_empty() { p.pill("New message", 174., 610., 400., 66., hex(SUNNY), hex(NIGHT), 29., "tap|Q3") } else { let id = format!("reply|{}", p.l.loc.who); p.pill("Reply", 174., 610., 400., 66., hex(SUNNY), hex(NIGHT), 29., &id) }
+        p.hit(0., 600., 748., 6., "")
+    } if s(w, "n") != "power" { grip(p.g, gi) }
     if s(w, "n") == "wifi" && s(w, "kb").is_empty() { p.switch(606., 66., b(w, "on"), hex(SUNNY), "tap|WT") }
     if bg_key(w) == "ear" { let t = if !b(w, "bton") { "off" } else if b(w, "scan") { "searching…" } else { "" }; p.t(t, 712., 108., 25., 500, 0.75, A::R, 240.) }
 }
 const EMBER: u32 = SUNNY; const PLUS: u32 = 0x2c2c2e;
 fn tall(g: &mut Gfx, l: &Look, w: &J, k: &str) -> u32 {
-    let c = |q: &str| w[q].as_array().map_or(0, |a| a.len()) as f32; let y = match s(w, "n") { "phone" if k == "sms" && matches!(s(w, "view"), "sms" | "read") => if l.loc.who.is_empty() { TOP + groups(w).len() as f32 * 118. + 100. } else { thread(g, l, w).1 + 100. }, "music" if k == "ear" => 326. + c("devs") * 112., "wifi" if s(w, "kb").is_empty() => 350. + c("nets") * 88. + 20., "ring" => TOP + c("list") * 104. + 20., "details" => 330. + c("rows") * 74. + 20., _ => 0. };
+    let c = |q: &str| w[q].as_array().map_or(0, |a| a.len()) as f32; let y = match s(w, "n") {
+        "phone" if k == "sms" && matches!(s(w, "view"), "sms" | "read") => if l.loc.who.is_empty() { TOP + 8. + groups(w).len() as f32 * 138. + 130. } else { thread(g, l, w).1 + 130. },
+        "music" if k == "ear" => 326. + c("devs") * 112.,
+        "music" if s(w, "tab") == "local" => 232. + c("litems") * 102. + if n(w, "lpages") > 1. { 114. } else { 40. },
+        "music" if s(w, "tab") == "radio" => 152. + c("radios") * 108. + 40.,
+        "music" if s(w, "tab") == "pod" => { let rn = c("pod_res"); let extra = if rn > 0. { 54. + rn * 108. + 44. } else if b(w, "pod_busy") || !s(w, "pod_q").is_empty() { 54. } else { 0. }; 236. + extra + c("pods") * 108. + 40. },
+        "music" if s(w, "tab") == "eps" => 232. + c("eps") * 124. + 40.,
+        "wifi" if s(w, "kb").is_empty() => 350. + c("nets") * 88. + 20., "ring" => TOP + c("list") * 104. + 20., "details" => 330. + c("rows") * 74. + 20., _ => 0. };
     (y * g.k + g.oy).max(H as f32) as u32
 }
 // ---- calls: green, large, nothing but the number
@@ -109,30 +134,279 @@ fn wxin(p: &mut P, w: &J) { let m: Vec<&str> = w["m"].as_array().into_iter().fla
     let busy = matches!(st, "starting" | "code" | "connect"); p.g.disc(374., 224., 84., WHITE.a(0.14)); p.g.icon(if st == "allow" { TICK } else { SMILE }, 374., 224., 100., WHITE); let t = match st { "starting" => "Starting…", "off" => "WeChat is not running", "code" => "Getting the code…", "connect" => "Connecting…", "allow" => "Now allow it on your main phone", "bad" => s(w, "why"), _ => "Sign in with a code" }; let (_, h) = p.g.para(t, 54., 330., 640., 38., 700, Some(WHITE), 3, A::M);
     if matches!(st, "ask" | "bad") { p.g.para("You scan it with WeChat on your main phone. This is not Tencent's own app: WeChat may restrict accounts that use it.", 64., 342. + h, 620., 26., 500, Some(WHITE.a(0.82)), 4, A::M); p.pill("Show the code", 184., 572., 380., 88., hex(SUNNY), hex(NIGHT), 32., "tap|C2") } else if busy || st == "allow" { p.pill("Cancel", 254., 580., 240., 76., WHITE.a(0.18), WHITE, 29., "tap|C1") } }
 fn fast(p: &mut P, w: &J) { for (i, t) in w["list"].as_array().into_iter().flatten().enumerate() { let (x, y) = (20. + (i % 2) as f32 * 359., 92. + (i / 2) as f32 * 96.); let id = format!("pick|fast|{i}"); p.g.rr(x, y, 349., 86., 43., hex(if p.l.at(&id) > 0. { 0x3a3a3c } else { PLATE })); p.g.text(t.as_str().unwrap_or(""), x + 174., y + 54., 29., 600, WHITE, A::M, 320.); p.hit(x, y, 349., 92., &id) } }
-// ---- messages: light like paper, people as round faces, words in bubbles
+// ---- messages: clean OLED cards, 2-line sanitized preview, grouped chat bubbles
 fn groups(w: &J) -> Vec<(String, Vec<&J>)> { let mut v: Vec<(String, Vec<&J>)> = vec![]; for m in w["sms"].as_array().into_iter().flatten() { let k = s(m, "id_who"); if let Some(q) = v.iter_mut().find(|q| q.0 == k) { q.1.push(m) } else { v.push((k.into(), vec![m])) } } v }
 fn talks(p: &mut P, w: &J) {
-    let v = groups(w); if v.is_empty() && !b(w, "wait") { p.g.icon(CHAT, 374., 300., 130., WHITE.a(0.3)); p.t("No messages yet", 374., 420., 32., 600, 0.6, A::M, 500.) }
-    let ink = WHITE; for (i, (k, m)) in v.iter().enumerate() { let y = TOP + 6. + i as f32 * 118.; let id = format!("loc|{k}"); let new = m.iter().any(|q| b(q, "new")); if new { p.g.rr(20., y + 3., 708., 112., 28., hex(PLATE)) } else if i + 1 < v.len() && !v[i + 1].1.iter().any(|q| b(q, "new")) { p.g.rr(132., y + 117., 576., 2., 1., ink.a(0.10)) } if p.l.at(&id) > 0. { p.g.rr(20., y + 3., 708., 112., 28., hex(EMBER).a(0.22 * p.l.at(&id))) } let who = s(m[0], "who"); face(p, who, 76., y + 59., 35.); p.g.text(who, 132., y + 52., 34., 700, ink, A::L, 410.); let t = format!("{}{}", if b(m[0], "out") { "You: " } else { "" }, s(m[0], "text")); p.g.text(&t, 132., y + 92., 28., 500, ink.a(if new { 0.92 } else { 0.62 }), A::L, 570.); let (t, c) = if b(m[0], "bad") { ("not sent", hex(0xff6a75)) } else if b(m[0], "busy") { ("sending…", ink.a(0.6)) } else { (s(m[0], "at"), if new { hex(SUNNY) } else { ink.a(0.6) }) }; p.g.text(t, 706., y + 48., 23., 650, c, A::R, 160.); p.hit(20., y, 708., 118., &id) }
+    let v = groups(w);
+    if v.is_empty() && !b(w, "wait") {
+        p.g.disc(374., 282., 72., WHITE.a(0.06));
+        p.g.icon(CHAT, 374., 282., 78., WHITE.a(0.32));
+        p.t("No messages yet", 374., 402., 32., 600, 0.65, A::M, 500.);
+        return;
+    }
+    let ink = WHITE;
+    for (i, (k, m)) in v.iter().enumerate() {
+        let y = TOP + 8. + i as f32 * 138.;
+        let id = format!("loc|{k}");
+        let new = m.iter().any(|q| b(q, "new"));
+        let press = p.l.at(&id);
+        let card_bg = if new { hex(0x212126) } else { hex(0x141417) };
+        p.g.rr(20., y, 708., 128., 28., card_bg);
+        if press > 0. { p.g.rr(20., y, 708., 128., 28., hex(EMBER).a(0.18 * press)); }
+        let who = s(m[0], "who");
+        face(p, who, 68., y + 64., 31.);
+        if new {
+            p.g.disc(91., y + 40., 10., card_bg);
+            p.g.disc(91., y + 40., 7., hex(SUNNY));
+        }
+        p.g.text(who, 114., y + 45., 31., 700, ink, A::L, 385.);
+        let (st_t, st_c) = if b(m[0], "bad") { ("Not sent", hex(0xff6a75)) } else if b(m[0], "busy") { ("Sending…", hex(SUNNY)) } else { (s(m[0], "at"), if new { hex(SUNNY) } else { ink.a(0.52) }) };
+        p.g.text(st_t, 684., y + 42., 22., if new { 650 } else { 500 }, st_c, A::R, 170.);
+        p.g.icon(GO, 702., y + 34., 22., ink.a(0.32));
+        let clean = s(m[0], "text").split_whitespace().collect::<Vec<_>>().join(" ");
+        let preview = if b(m[0], "out") { format!("You: {clean}") } else { clean };
+        p.g.para(&preview, 114., y + 54., 578., 24., 450, Some(ink.a(if new { 0.90 } else { 0.62 })), 2, A::L);
+        p.hit(20., y, 708., 128., &id);
+    }
 }
-fn thread(g: &mut Gfx, l: &Look, w: &J) -> (Vec<(f32, f32, f32, J)>, f32) { let mut v = vec![]; let mut y = TOP + 10.; let mut m: Vec<&J> = w["sms"].as_array().into_iter().flatten().filter(|m| s(m, "id_who") == l.loc.who).collect(); m.reverse(); for q in m { let (tw, h) = g.para(s(q, "text"), 0., 0., 500., 29., 450, None, 0, A::L); v.push((y, tw, h, q.clone())); y += h + 74. + if l.loc.sel == s(q, "id") { 66. } else { 0. }; } (v, y) }
+const BUBBLE_W: f32 = 540.;
+fn thread(g: &mut Gfx, l: &Look, w: &J) -> (Vec<(f32, f32, f32, J)>, f32) {
+    let mut v = vec![];
+    let mut y = TOP + 12.;
+    let mut m: Vec<&J> = w["sms"].as_array().into_iter().flatten().filter(|m| s(m, "id_who") == l.loc.who).collect();
+    m.reverse();
+    for q in m {
+        let (tw, h) = g.para(s(q, "text"), 0., 0., BUBBLE_W, 28., 450, None, 0, A::L);
+        v.push((y, tw, h, q.clone()));
+        let bh = h + 28.;
+        y += bh + 48. + if l.loc.sel == s(q, "id") { 68. } else { 0. };
+    }
+    (v, y)
+}
 fn talk(p: &mut P, w: &J) {
-    let (v, _) = thread(p.g, p.l, w); for (y, tw, h, m) in v { let out = b(&m, "out"); let bw = tw.max(90.) + 52.; let x = if out { 724. - bw } else { 24. }; let id = format!("sel|{}", s(&m, "id")); p.g.rr(x, y, bw, h + 30., 30., if out { hex(SUNNY) } else { hex(PLUS) }); p.g.para(s(&m, "text"), x + 26., y + 15., 502., 29., 450, Some(if out { hex(NIGHT) } else { WHITE }), 0, A::L); let t = if b(&m, "bad") { "not sent" } else if b(&m, "busy") { "sending…" } else { s(&m, "at") }; p.g.text(t, if out { 720. } else { 34. }, y + h + 56., 23., 500, if b(&m, "bad") { hex(0xe0394f) } else { WHITE.a(0.55) }, if out { A::R } else { A::L }, 300.); p.hit(x, y, bw, h + 30., &id); if p.l.loc.sel == s(&m, "id") { p.pill("Delete", if out { 544. } else { 24. }, y + h + 68., 180., 58., hex(0xe0394f), WHITE, 26., &format!("del|{}", s(&m, "id"))) } }
+    let (v, _) = thread(p.g, p.l, w);
+    for (y, tw, h, m) in v {
+        let out = b(&m, "out");
+        let txt = s(&m, "text");
+        let sel = p.l.loc.sel == s(&m, "id");
+        let bw = tw.min(BUBBLE_W).max(88.) + 48.;
+        let bh = h + 28.;
+        let x = if out { 726. - bw } else { 22. };
+        let id = format!("sel|{}", s(&m, "id"));
+        let is_scam = !out && txt.starts_with("Careful, this sounds like a scam:");
+        let is_asst = !out && (txt.starts_with("The assistant took the call:") || txt.starts_with("Advertisement"));
+        let bg = if out {
+            if b(&m, "bad") { hex(0x7a202c) } else { hex(0x2563eb) }
+        } else if is_scam {
+            hex(0x2d181c)
+        } else if is_asst {
+            hex(0x1c2230)
+        } else {
+            hex(0x232327)
+        };
+        if sel { p.g.rr(x - 2., y - 2., bw + 4., bh + 4., 28., WHITE.a(0.32)); }
+        p.g.rr(x, y, bw, bh, 26., bg);
+        if is_scam || is_asst {
+            p.g.rr(x + 9., y + 14., 4., (bh - 28.).max(18.), 2., hex(if is_scam { 0xff5a65 } else { SUNNY }));
+        }
+        p.g.para(txt, x + 24., y + 14., BUBBLE_W, 28., 450, Some(WHITE), 0, A::L);
+        let t = if b(&m, "bad") { "Not sent" } else if b(&m, "busy") { "Sending…" } else { s(&m, "at") };
+        p.g.text(t, if out { 720. } else { 30. }, y + bh + 22., 21., 500, if b(&m, "bad") { hex(0xff6a75) } else { WHITE.a(0.48) }, if out { A::R } else { A::L }, 300.);
+        p.hit(x, y, bw, bh, &id);
+        if sel {
+            p.pill("Delete", if out { 558. } else { 22. }, y + bh + 34., 168., 54., hex(0xe0394f), WHITE, 25., &format!("del|{}", s(&m, "id")));
+        }
+    }
 }
 fn write(p: &mut P, w: &J) {
     if !s(&w["vs"], "s").is_empty() { let v = std::mem::take(&mut p.v); p.v = v; p.hear(w, SUNNY, SUNNY, "Say your message"); return } let wx = s(w, "n") == "wx"; let num = s(w, "nice"); let t = &p.l.loc.pw.clone(); if wx { let q = s(w, "quote"); p.g.rr(20., 86., 708., 72., 36., hex(PLATE)); p.g.text(if q.is_empty() { s(w, "to") } else { q }, 46., 132., 28., if q.is_empty() { 650 } else { 450 }, WHITE, A::L, 640.); } else { p.g.rr(20., 86., 708., 72., 36., hex(PLATE)); p.g.text("To", 46., 131., 26., 500, WHITE.a(0.55), A::L, 60.); p.g.text(if num.is_empty() { "tap to enter the number" } else { num }, 92., 132., 29., if num.is_empty() { 400 } else { 650 }, WHITE.a(if num.is_empty() { 0.55 } else { 1. }), A::L, 580.); p.hit(20., 84., 708., 78., "tap|W1"); }
-    p.g.rr(20., 168., 568., 138., 36., hex(PLATE)); let (_, h) = p.g.para(if t.is_empty() { " " } else { t }, 0., 0., 516., 28., 450, None, 0, A::L); if t.is_empty() { p.g.para("Type, or tap the microphone and say it", 46., 190., 516., 28., 400, Some(WHITE.a(0.55)), 2, A::L); } else { let n = 100f32 / 37.; let cutl = (h / 37.).ceil() - n.floor(); if cutl <= 0. { p.g.para(t, 46., 184., 516., 28., 450, Some(WHITE), 0, A::L); } else { let q: String = { let c: Vec<char> = t.chars().collect(); let mut a = 0; while a < c.len() && p.g.para(&c[a..].iter().collect::<String>(), 0., 0., 516., 28., 450, None, 0, A::L).1 > 100. { a += 6 } format!("…{}", c[a.min(c.len())..].iter().collect::<String>()) }; p.g.para(&q, 46., 184., 516., 28., 450, Some(WHITE), 3, A::L); } }
+    p.g.rr(19., 167., 570., 140., 37., WHITE.a(0.12)); p.g.rr(20., 168., 568., 138., 36., hex(PLATE)); let (_, h) = p.g.para(if t.is_empty() { " " } else { t }, 0., 0., 516., 28., 450, None, 0, A::L); if t.is_empty() { p.g.para("Type, or tap the microphone and say it", 46., 190., 516., 28., 400, Some(WHITE.a(0.55)), 2, A::L); } else { let n = 112f32 / 37.; let cutl = (h / 37.).ceil() - n.floor(); if cutl <= 0. { p.g.para(t, 46., 184., 516., 28., 450, Some(WHITE), 0, A::L); } else { let q: String = { let c: Vec<char> = t.chars().collect(); let mut a = 0; while a < c.len() && p.g.para(&c[a..].iter().collect::<String>(), 0., 0., 516., 28., 450, None, 0, A::L).1 > 112. { a += 6 } format!("…{}", c[a.min(c.len())..].iter().collect::<String>()) }; p.g.para(&q, 46., 184., 516., 28., 450, Some(WHITE), 3, A::L); } }
     p.round(MIC, 660., 237., 52., hex(SUNNY), hex(NIGHT), "", "tap|W3"); p.words(312., 372.); p.banner(s(w, "note"));
 }
-// ---- music: a record in warm light
+// ---- music: warm vinyl player + paginated cached library + direct public radio & podcast RSS + 3-mode keyboard search
 fn music(p: &mut P, w: &J) {
-    let st = s(w, "st"); let on = !matches!(st, "off" | "error"); let go = matches!(st, "playing" | "starting" | "waiting");
-    p.g.rr(40., 140., 262., 262., 48., C(0, 0, 0, 0.35)); p.g.grad(&squircle(36., 132., 262., 262., 48.), (36., 132.), (298., 394.), hex(0xff6a9a), hex(0x6a3cff)); for r in [104., 86., 68.] { p.g.arc(167., 263., r, 0., 360., 2., WHITE.a(0.22)) } p.g.disc(167., 263., 50., hex(0x1c0826)); p.g.icon(NOTE, 167., 263., 52., WHITE);
-    let t = if on { let q = s(w, "title"); if q.is_empty() { s(w, "ask") } else { q } } else if st == "error" { s(w, "note") } else { "Chinese songs" }; let (_, h) = p.g.para(t, 330., 150., 380., 38., 700, Some(WHITE), 3, A::L); let sub = if on { s(w, "artist").to_string() } else { format!("{} songs saved on the phone", n(w, "songs") as i32) }; p.g.para(&sub, 330., 160. + h, 380., 26., 500, Some(WHITE.a(0.72)), 2, A::L); let state = match st { "playing" => "", "starting" => "Loading…", "waiting" => "waits for the assistant", "paused" => "Paused", _ => "" }; p.t(state, 330., 132., 24., 600, 0.75, A::L, 300.);
-    if on && !s(w, "title").is_empty() { match s(w, "save") { "local" => { p.g.icon(TICK, 346., 372., 30., hex(0x7dffb0)); p.t("saved on the phone", 372., 381., 24., 500, 0.8, A::L, 300.) } "saving" => p.t(&format!("Saving {:.0} %", n(w, "pct")), 330., 381., 24., 600, 0.85, A::L, 300.), "no" | "failed" => p.pill(if s(w, "save") == "no" { "Save" } else { "Save again" }, 330., 338., 170., 58., WHITE.a(0.18), WHITE, 26., "tap|M8"), _ => {} } }
-    if on && n(w, "len") > 0. { let (a, l) = (n(w, "pos"), n(w, "len")); p.g.rr(40., 434., 668., 10., 5., WHITE.a(0.2)); let q = (668. * a / l).clamp(10., 668.); p.g.rr(40., 434., q, 10., 5., hex(SUNNY)); p.g.disc(40. + q, 439., 13., hex(SUNNY)); let f = |v: f32| format!("{}:{:02}", v as i32 / 60, v as i32 % 60); p.t(&f(a), 40., 482., 24., 500, 0.7, A::L, 100.); p.t(&f(l), 708., 482., 24., 500, 0.7, A::R, 100.) }
-    else if !on { let dl = s(w, "dls"); let saving = dl == "saving"; let q = if saving { format!("Saving {:.0} of {:.0}, tap to stop", n(w, "dlp"), n(w, "dll")) } else if dl == "saved" { "Songs saved".into() } else if dl == "error" { "Not saved: no connection".into() } else { "Save 20 songs for later".to_string() }; p.pill(&q, 330., 330., 378., 64., WHITE.a(0.18), WHITE, 26., "tap|M5"); }
+    match s(w, "tab") { "search" => music_search(p, w), "local" => music_local(p, w), "radio" => music_radio(p, w), "pod" => music_pod(p, w), "eps" => music_eps(p, w), _ => music_play(p, w) }
+}
+/// Full Chinese Pinyin (26/9-key) + English keyboard search overlay supporting YouTube songs, local cache filter, and Apple Podcasts.
+fn music_search(p: &mut P, w: &J) {
+    let sk = s(w, "skind"); let cur = if sk == "local" { 1 } else if sk == "pod" { 2 } else { 0 };
+    p.g.rr(20., 84., 708., 58., 29., hex(PLATE));
+    for (i, (label, id)) in [("搜歌曲", "tap|MSKS"), ("筛已缓存", "tap|MSKL"), ("搜播客", "tap|MSKP")].iter().enumerate() {
+        let x = 24. + i as f32 * 233.; let on = i == cur;
+        if on { p.g.rr(x, 88., 232., 50., 25., hex(SUNNY)); }
+        p.g.text(label, x + 116., 122., 25., if on { 700 } else { 550 }, if on { hex(NIGHT) } else { WHITE.a(0.75) }, A::M, 220.);
+        p.hit(x, 82., 232., 62., id);
+    }
+    let t = &p.l.loc.pw.clone();
+    p.g.rr(19., 159., 570., 136., 35., WHITE.a(0.14)); p.g.rr(20., 160., 568., 134., 34., hex(PLATE));
+    if t.is_empty() {
+        let ph = match sk { "pod" => "输入播客名称或话题，或点右侧语音", "local" => "输入歌名或歌手筛选本地缓存（留空显示全部）", _ => "输入歌名、歌手或风格，或点右侧语音" };
+        p.g.para(ph, 46., 184., 516., 27., 400, Some(WHITE.a(0.55)), 2, A::L);
+    } else {
+        p.g.para(t, 46., 180., 516., 30., 500, Some(WHITE), 3, A::L);
+    }
+    p.round(MIC, 660., 227., 52., hex(SUNNY), hex(NIGHT), "", "tap|MSMIC");
+    p.words(308., 378.);
+}
+/// Paginated local cached-songs browser (30 items/page keeps offscreen Pixmap ~9.5 MB even up to 3,000 tracks).
+/// Highlights the currently playing track ID (`vid`) in `SUNNY` and supports instant keyword filter + offline shuffle.
+fn music_local(p: &mut P, w: &J) {
+    let lq = s(w, "lq"); let tot = n(w, "ltotal") as i32; let pg = n(w, "lpage") as i32; let pgs = (n(w, "lpages") as i32).max(1);
+    let bw = if !lq.is_empty() { 430. } else { 536. };
+    p.g.rr(20., 152., bw, 66., 33., hex(0x242428));
+    p.g.icon(KEYS, 58., 185., 26., hex(SUNNY));
+    let hint = if !lq.is_empty() { format!("筛选：{lq} ({tot} 首)") } else { format!("筛选本地缓存 · 共 {tot} 首") };
+    p.g.text(&hint, 90., 195., 24., 600, WHITE.a(0.9), A::L, bw - 104.);
+    p.hit(20., 152., bw, 66., "tap|MKBLOC");
+    if !lq.is_empty() { p.pill("清除", 460., 158., 96., 54., WHITE.a(0.14), WHITE, 22., "tap|MLCLR"); }
+    p.pill("随机播", 568., 152., 160., 66., hex(SUNNY), hex(NIGHT), 25., "tap|MLSHUF");
+    let cur = if s(w, "kind") == "yt" && !matches!(s(w, "st"), "off" | "error") { s(w, "vid") } else { "" };
+    let items: Vec<&J> = w["litems"].as_array().into_iter().flatten().collect();
+    if items.is_empty() {
+        p.t(if lq.is_empty() { "还没有缓存歌曲" } else { "没有匹配的本地歌曲" }, 374., 360., 30., 550, 0.65, A::M, 600.);
+        return;
+    }
+    for (i, r) in items.iter().enumerate() {
+        let vid = r[0].as_str().unwrap_or(""); let tt = r[1].as_str().unwrap_or(""); let ar = r[2].as_str().unwrap_or("");
+        let y = 232. + i as f32 * 102.; let id = format!("pick|loc|{i}"); let on = !cur.is_empty() && cur == vid;
+        p.g.rr(20., y, 708., 92., 32., if on { hex(SUNNY) } else { hex(if p.l.at(&id) > 0. { 0x3a3a3c } else { PLATE }) });
+        let fg = if on { hex(NIGHT) } else { WHITE };
+        p.g.disc(68., y + 46., 27., if on { hex(NIGHT).a(0.14) } else { hex(hue(if ar.is_empty() { tt } else { ar })).a(0.24) });
+        p.g.icon(NOTE, 68., y + 46., 30., if on { hex(NIGHT) } else { hex(hue(if ar.is_empty() { tt } else { ar })) });
+        p.g.text(tt, 112., if ar.is_empty() { y + 56. } else { y + 42. }, 28., 650, fg, A::L, 534.);
+        if !ar.is_empty() { p.g.text(ar, 112., y + 73., 22., 500, fg.a(0.70), A::L, 534.); }
+        p.g.icon(if on { VOL } else { PLAY }, 686., y + 46., 26., fg.a(if on { 0.9 } else { 0.45 }));
+        p.hit(20., y, 708., 92., &id);
+    }
+    if pgs > 1 {
+        let py = 232. + items.len() as f32 * 102. + 10.;
+        p.pill("← 上一页", 20., py, 210., 64., WHITE.a(if pg > 0 { 0.16 } else { 0.06 }), WHITE.a(if pg > 0 { 1. } else { 0.35 }), 25., "tap|MLPREV");
+        p.t(&format!("第 {} / {} 页", pg + 1, pgs), 374., py + 41., 25., 600, 0.72, A::M, 240.);
+        p.pill("下一页 →", 518., py, 210., 64., WHITE.a(if pg + 1 < pgs { 0.16 } else { 0.06 }), WHITE.a(if pg + 1 < pgs { 1. } else { 0.35 }), 25., "tap|MLNEXT");
+    }
+}
+/// Main Now Playing screen for YouTube Music, live public Radio (`LIVE` badge), and Podcasts (`-15s` / `+30s` skip).
+/// Tapping `已缓存到本地 ›` jumps directly into the `已缓存` tab (`pick|mtab|1`).
+fn music_play(p: &mut P, w: &J) {
+    let st = s(w, "st"); let kind = s(w, "kind"); let on = !matches!(st, "off" | "error"); let go = matches!(st, "playing" | "starting" | "waiting");
+    let (g1, g2, ic) = match kind { "radio" => (0x18c4b8, 0x2563eb, SHARE), "podcast" => (0xf97316, 0xe11d48, MIC), _ => (0xff6a9a, 0x6a3cff, NOTE) };
+    p.g.rr(40., 162., 228., 228., 44., C(0, 0, 0, 0.35)); p.g.grad(&squircle(36., 156., 228., 228., 44.), (36., 156.), (264., 384.), hex(g1), hex(g2));
+    for r in [90., 74., 58.] { p.g.arc(150., 270., r, 0., 360., 2., WHITE.a(0.22)) } p.g.disc(150., 270., 44., hex(0x141022)); p.g.icon(ic, 150., 270., 46., WHITE);
+    if on && kind == "radio" { p.g.rr(102., 342., 96., 32., 16., hex(0xe11d48)); p.g.disc(122., 358., 5., WHITE); p.g.text("LIVE", 158., 366., 20., 700, WHITE, A::M, 64.); }
+    let badge = if !on { "" } else if st == "starting" { "连接中…" } else if st == "waiting" { "等待语音助手" } else if st == "paused" { "已暂停" } else if kind == "radio" { "LIVE · 免费电台" } else if kind == "podcast" { "公开播客" } else { "YouTube 音乐" };
+    if !badge.is_empty() { p.g.text(badge, 294., 180., 22., 650, if kind == "radio" && st == "playing" { hex(0x38bdf8) } else if kind == "podcast" { hex(0xfb923c) } else { WHITE.a(0.75) }, A::L, 410.); }
+    let t = if on { let q = s(w, "title"); if q.is_empty() { s(w, "ask") } else { q } } else if st == "error" { s(w, "note") } else { "YouTube 华语歌单" };
+    let tlines = if on && matches!(kind, "radio" | "podcast") { 2 } else { 3 };
+    let (_, h) = p.g.para(t, 294., 190., 420., 34., 700, Some(WHITE), tlines, A::L);
+    let sub = if on { s(w, "artist").to_string() } else { format!("本地已缓存 {} 首 · 点播放听歌，上方切电台/播客", n(w, "songs") as i32) };
+    let slines = if on && matches!(kind, "radio" | "podcast") { 1 } else { 2 };
+    p.g.para(&sub, 294., 198. + h, 420., 24., 500, Some(WHITE.a(0.72)), slines, A::L);
+    if on && kind == "podcast" {
+        p.pill("-15s", 294., 340., 116., 50., WHITE.a(0.15), WHITE, 23., "tap|M15B");
+        p.pill("+30s", 420., 340., 116., 50., WHITE.a(0.15), WHITE, 23., "tap|M30F");
+        p.pill("YouTube", 546., 340., 164., 50., WHITE.a(0.18), hex(SUNNY), 23., "tap|MYT");
+    } else if on && kind == "radio" {
+        p.pill("切回 YouTube", 294., 340., 234., 50., WHITE.a(0.18), hex(SUNNY), 23., "tap|MYT");
+        p.pill("键盘搜歌", 542., 340., 166., 50., WHITE.a(0.16), WHITE, 23., "tap|MKB");
+    } else if on && !s(w, "title").is_empty() {
+        match s(w, "save") {
+            "local" => { p.g.icon(TICK, 310., 366., 28., hex(0x7dffb0)); p.t("已缓存到本地 ›", 336., 374., 23., 500, 0.85, A::L, 200.); p.hit(290., 336., 242., 58., "pick|mtab|1") }
+            "saving" => p.t(&format!("缓存中 {:.0} %", n(w, "pct")), 294., 374., 23., 600, 0.85, A::L, 220.),
+            "no" | "failed" => p.pill(if s(w, "save") == "no" { "缓存" } else { "重试" }, 294., 340., 136., 50., WHITE.a(0.18), WHITE, 24., "tap|M8"),
+            _ => {}
+        }
+        p.pill("键盘搜歌", 544., 340., 164., 50., WHITE.a(0.16), WHITE, 23., "tap|MKB");
+    } else if on {
+        p.pill("键盘搜歌", 294., 340., 164., 50., WHITE.a(0.16), WHITE, 23., "tap|MKB");
+    }
+    if on && n(w, "len") > 0. {
+        let (a, l) = (n(w, "pos"), n(w, "len")); p.g.rr(40., 424., 668., 10., 5., WHITE.a(0.2)); let q = (668. * a / l).clamp(10., 668.); p.g.rr(40., 424., q, 10., 5., hex(SUNNY)); p.g.disc(40. + q, 429., 13., hex(SUNNY));
+        let f = |v: f32| { let s = v as i32; if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) } };
+        p.t(&f(a), 40., 472., 24., 500, 0.7, A::L, 140.); p.t(&f(l), 708., 472., 24., 500, 0.7, A::R, 140.)
+    } else if on && kind == "radio" {
+        p.g.rr(40., 424., 668., 6., 3., WHITE.a(0.16)); p.g.rr(40., 424., 668., 6., 3., hex(0x38bdf8).a(0.55));
+        let f = |v: f32| format!("已收听 {}:{:02}", v as i32 / 60, v as i32 % 60);
+        p.t(&f(n(w, "pos")), 40., 470., 23., 500, 0.68, A::L, 260.); p.t("点击下一首切换电台", 708., 470., 23., 500, 0.62, A::R, 300.);
+    } else if !on {
+        let dl = s(w, "dls"); let saving = dl == "saving";
+        let q = if saving { format!("缓存中 {:.0}/{:.0}，点停", n(w, "dlp"), n(w, "dll")) } else if dl == "saved" { "已缓存到本地".into() } else if dl == "error" { "缓存失败".into() } else { "缓存 20 首离线听".to_string() };
+        p.pill("键盘搜歌", 40., 416., 236., 64., hex(PLATE), hex(SUNNY), 25., "tap|MKB");
+        p.pill(&q, 290., 416., 418., 64., WHITE.a(0.16), WHITE, 25., "tap|M5");
+    }
     let y = 578.; p.round(MIC, 84., y, 42., WHITE.a(0.16), WHITE, "", "tap|N3"); if on { p.round(STOP, 222., y, 42., WHITE.a(0.16), WHITE, "", "tap|M2"); p.round(NEXT, 526., y, 42., WHITE.a(0.16), WHITE, "", "tap|M3") } p.round(if go { PAUSE } else { PLAY }, 374., y, 70., hex(SUNNY), hex(NIGHT), "", "tap|M1"); let e = b(w, "ear"); p.round(HEAD, 664., y, 42., if e { WHITE } else { WHITE.a(0.16) }, if e { hex(NIGHT) } else { WHITE }, "", "tap|N2");
+}
+fn music_radio(p: &mut P, w: &J) {
+    let cur = if s(w, "kind") == "radio" && !matches!(s(w, "st"), "off" | "error") { w["ridx"].as_i64().unwrap_or(-1) } else { -1 };
+    for (i, r) in w["radios"].as_array().into_iter().flatten().enumerate() {
+        let nm = r[0].as_str().unwrap_or(""); let sub = r[1].as_str().unwrap_or("");
+        let y = 152. + i as f32 * 108.; let id = format!("pick|radio|{i}"); let on = cur == i as i64;
+        p.g.rr(20., y, 708., 98., 34., if on { hex(SUNNY) } else { hex(if p.l.at(&id) > 0. { 0x3a3a3c } else { PLATE }) });
+        let fg = if on { hex(NIGHT) } else { WHITE };
+        p.g.disc(72., y + 49., 30., if on { hex(NIGHT).a(0.14) } else { hex(hue(nm)).a(0.24) });
+        p.g.icon(SHARE, 72., y + 49., 34., if on { hex(NIGHT) } else { hex(hue(nm)) });
+        p.g.text(nm, 118., y + 45., 29., 650, fg, A::L, 520.);
+        p.g.text(sub, 118., y + 77., 22., 500, fg.a(0.72), A::L, 520.);
+        p.g.icon(if on { VOL } else { PLAY }, 686., y + 49., 28., fg.a(if on { 0.9 } else { 0.45 }));
+        p.hit(20., y, 708., 98., &id);
+    }
+}
+fn music_pod(p: &mut P, w: &J) {
+    let q = s(w, "pod_q"); let busy = b(w, "pod_busy");
+    let bw = if !q.is_empty() && !busy { 430. } else { 536. };
+    p.g.rr(20., 152., bw, 66., 33., hex(0x242428));
+    p.g.icon(KEYS, 58., 185., 26., hex(SUNNY));
+    let hint = if busy { format!("正在搜索“{q}”…") } else if !q.is_empty() { format!("搜索：{q}") } else { "键盘输入搜索任意公开播客".into() };
+    p.g.text(&hint, 90., 195., 24., 600, WHITE.a(0.9), A::L, bw - 104.);
+    p.hit(20., 152., bw, 66., "tap|MKBPOD");
+    if !q.is_empty() && !busy { p.pill("清除", 460., 158., 96., 54., WHITE.a(0.14), WHITE, 22., "tap|MPCLR"); }
+    p.g.rr(568., 152., 160., 66., 33., hex(SUNNY));
+    p.g.icon(MIC, 608., 185., 28., hex(NIGHT));
+    p.g.text("语音", 666., 195., 25., 700, hex(NIGHT), A::M, 90.);
+    p.hit(568., 152., 160., 66., "tap|MPSEARCH");
+    let mut y = 236.;
+    let res: Vec<&J> = w["pod_res"].as_array().into_iter().flatten().collect();
+    if !res.is_empty() {
+        p.t("搜索结果", 32., y + 26., 23., 650, 0.6, A::L, 300.); y += 40.;
+        for (i, r) in res.iter().enumerate() {
+            let nm = r[0].as_str().unwrap_or(""); let sub = r[1].as_str().unwrap_or("");
+            let id = format!("pick|podr|{i}");
+            p.g.rr(20., y, 708., 98., 34., hex(if p.l.at(&id) > 0. { 0x3a3a3c } else { PLATE }));
+            face(p, nm, 72., y + 49., 30.);
+            p.g.text(nm, 118., y + 45., 29., 650, WHITE, A::L, 530.);
+            p.g.text(sub, 118., y + 77., 22., 500, WHITE.a(0.65), A::L, 530.);
+            p.g.icon(GO, 690., y + 49., 26., WHITE.a(0.4));
+            p.hit(20., y, 708., 98., &id); y += 108.;
+        }
+        y += 14.; p.t("精选中文播客", 32., y + 26., 23., 650, 0.6, A::L, 300.); y += 40.;
+    } else if !busy && !q.is_empty() {
+        p.t("未找到匹配播客，可试试下方精选", 32., y + 26., 23., 500, 0.65, A::L, 680.); y += 48.;
+    }
+    for (i, r) in w["pods"].as_array().into_iter().flatten().enumerate() {
+        let nm = r[0].as_str().unwrap_or(""); let sub = r[1].as_str().unwrap_or("");
+        let id = format!("pick|pod|{i}");
+        p.g.rr(20., y, 708., 98., 34., hex(if p.l.at(&id) > 0. { 0x3a3a3c } else { PLATE }));
+        face(p, nm, 72., y + 49., 30.);
+        p.g.text(nm, 118., y + 45., 29., 650, WHITE, A::L, 530.);
+        p.g.text(sub, 118., y + 77., 22., 500, WHITE.a(0.65), A::L, 530.);
+        p.g.icon(GO, 690., y + 49., 26., WHITE.a(0.4));
+        p.hit(20., y, 708., 98., &id); y += 108.;
+    }
+}
+fn music_eps(p: &mut P, w: &J) {
+    p.pill("← 播客列表", 20., 152., 184., 58., WHITE.a(0.14), WHITE, 24., "tap|MBACK");
+    p.g.text(s(w, "pod_name"), 222., 191., 30., 700, WHITE, A::L, 500.);
+    if b(w, "eps_busy") { p.t("正在拉取最新单集…", 374., 360., 30., 550, 0.7, A::M, 500.); return }
+    let err = s(w, "eps_err"); if !err.is_empty() { p.g.para(err, 60., 310., 628., 28., 500, Some(hex(0xffb13d)), 3, A::M); return }
+    for (i, e) in w["eps"].as_array().into_iter().flatten().enumerate() {
+        let tt = e[0].as_str().unwrap_or(""); let dt = e[1].as_str().unwrap_or(""); let du = e[2].as_str().unwrap_or("");
+        let y = 232. + i as f32 * 124.; let id = format!("pick|ep|{i}");
+        p.g.rr(20., y, 708., 114., 32., hex(if p.l.at(&id) > 0. { 0x3a3a3c } else { PLATE }));
+        p.g.para(tt, 42., y + 14., 592., 26., 600, Some(WHITE), 2, A::L);
+        let meta = match (dt.is_empty(), du.is_empty()) { (false, false) => format!("{dt}  ·  {du}"), (false, true) => dt.into(), (true, false) => du.into(), _ => "公开播客单集".into() };
+        p.g.text(&meta, 42., y + 99., 21., 500, WHITE.a(0.55), A::L, 540.);
+        p.g.disc(676., y + 57., 26., hex(SUNNY).a(0.18)); p.g.icon(PLAY, 678., y + 57., 24., hex(SUNNY));
+        p.hit(20., y, 708., 114., &id);
+    }
 }
 // ---- earphones: teal, the pair in use is large
 fn ear(p: &mut P, w: &J) {
@@ -155,9 +429,9 @@ fn sound(p: &mut P, w: &J) { let m = s(w, "m"); for (i, (k, ic, t)) in [("ring",
 fn ring(p: &mut P, w: &J) { let now = s(w, "now"); for (i, q) in w["list"].as_array().into_iter().flatten().enumerate() { let t = q.as_str().unwrap_or(""); let y = TOP + 4. + i as f32 * 104.; let id = format!("pick|ring|{i}"); let on = t == now; p.g.rr(20., y, 708., 94., 47., hex(if on { SUNNY } else { PLATE })); if p.l.at(&id) > 0. { p.g.rr(20., y, 708., 94., 47., WHITE.a(0.15 * p.l.at(&id))) } let f = if on { hex(NIGHT) } else { WHITE }; let off = t == "Off"; p.g.icon(if off { VIB } else { BELL }, 74., y + 47., 42., f); p.g.text(if off { "Only vibrate" } else { t }, 122., y + 58., 31., 650, f, A::L, 300.); if !off { let mut z = t.bytes().fold(7u32, |a, c| a.wrapping_mul(33).wrapping_add(c as u32)); for k in 0..18 { z = z.wrapping_mul(1103515245).wrapping_add(12345); let h = 10. + (z >> 16 & 31) as f32 * 1.3; p.g.rr(440. + k as f32 * 11., y + 47. - h / 2., 6., h, 3., f.a(0.55)) } } if on { p.g.icon(TICK, 684., y + 47., 36., f) } p.hit(20., y, 708., 94., &id) } }
 // ---- guard: a radar in the dark
 fn guard(p: &mut P, w: &J) { let on = b(w, "on"); let c = hex(if on { SUNNY } else { 0x8a8a8e }); for r in [150., 118., 86.] { p.g.arc(374., 270., r, 0., 360., 2.5, c.a(0.45)) } if on { p.g.arc(374., 270., 150., -70., -20., 8., c) } let q = 66. * (1. - 0.07 * p.l.at("tap|HS")); p.g.disc(374., 270., q, if on { c } else { WHITE.a(0.12) }); p.g.icon(SHIELD, 374., 270., 74., if on { hex(NIGHT) } else { WHITE }); p.hit(214., 120., 320., 310., "tap|HS"); let st = s(w, "state"); p.t(if !on { "Off" } else if st == "watching" { "Watching" } else if st == "wait" { "Leave the room" } else { "Getting ready…" }, 374., 474., 38., 700, 1., A::M, 500.); p.g.para(s(w, "line"), 60., 488., 628., 25., 500, Some(WHITE.a(0.75)), 3, A::M); p.g.rr(150., 598., 448., 66., 33., WHITE.a(0.10)); p.t("Only people", 180., 641., 28., 600, 1., A::L, 250.); let o = b(w, "people"); p.switch(484., 601., o, c, ""); p.hit(150., 594., 448., 72., "tap|HP") }
-// ---- answering: a talk between caller and assistant
+// ---- answering: AI call answering toggle and ring-delay selector (5 / 10 / 20 s)
 fn answer(p: &mut P, w: &J) { let on = b(w, "on"); let a = if on { 1. } else { 0.45 }; p.switch(612., 62., on, hex(SUNNY), "tap|AS"); p.g.rr(24., 142., 420., 66., 33., WHITE.a(0.16 * a + 0.03)); p.t("Hello? Is anybody there?", 52., 185., 27., 500, a, A::L, 370.); p.g.rr(232., 220., 492., 66., 33., hex(SUNNY).a(a)); p.g.text("Who is calling, and what is it about?", 256., 263., 26., 600, hex(NIGHT), A::L, 450.); p.g.icon(SPARK, 200., 253., 40., hex(SUNNY).a(a));
-    p.g.para(s(w, "line"), 40., 310., 668., 26., 500, Some(WHITE.a(0.8)), 4, A::L); p.t("Answers after", 40., 494., 27., 600, 0.9, A::L, 400.); p.g.rr(24., 514., 700., 92., 46., WHITE.a(0.10)); for i in 0..3 { let v = (i + 1) * 10; let id = format!("pick|wait|{i}"); let s_ = n(w, "after") as i32 == v; let x = 24. + i as f32 * 233.3; if s_ { p.g.rr(x + 6., 520., 221., 80., 40., hex(SUNNY).a(a)) } let f = if s_ { hex(NIGHT) } else { WHITE.a(a) }; p.g.text(&format!("{v} seconds"), x + 116., 570., 29., 650, f, A::M, 210.); p.hit(x, 514., 233., 92., &id) } }
+    p.g.para(s(w, "line"), 40., 310., 668., 26., 500, Some(WHITE.a(0.8)), 4, A::L); p.t("Answers after", 40., 494., 27., 600, 0.9, A::L, 400.); p.g.rr(24., 514., 700., 92., 46., WHITE.a(0.10)); for (i, v) in [5, 10, 20].iter().enumerate() { let v = *v; let id = format!("pick|wait|{i}"); let s_ = n(w, "after") as i32 == v; let x = 24. + i as f32 * 233.3; if s_ { p.g.rr(x + 6., 520., 221., 80., 40., hex(SUNNY).a(a)) } let f = if s_ { hex(NIGHT) } else { WHITE.a(a) }; p.g.text(&format!("{v} seconds"), x + 116., 570., 29., 650, f, A::M, 210.); p.hit(x, 514., 233., 92., &id) } }
 fn power(p: &mut P, w: &J) { let (ask, go) = (s(w, "ask"), s(w, "go")); let r = if go.is_empty() { ask } else { go } == "reboot"; if !go.is_empty() { p.g.icon(if r { REDO } else { POWER }, 374., 240., 120., WHITE.a(0.9)); p.t(if r { "Restarting…" } else { "Switching off…" }, 374., 380., 46., 650, 1., A::M, 600.); p.t(if r { "ready again in about a minute" } else { "to start: hold the power button" }, 374., 428., 28., 500, 0.7, A::M, 600.); return }
     if !ask.is_empty() { p.round(if r { REDO } else { POWER }, 374., 230., 110., hex(if r { SUNNY } else { 0xf0405a }), if r { hex(NIGHT) } else { WHITE }, "", "tap|RB"); p.t(if r { "Tap to restart" } else { "Tap to switch off" }, 374., 410., 40., 700, 1., A::M, 600.); p.t(if r { "the hotspot stops for about a minute" } else { "the hotspot stops until you start the phone" }, 374., 454., 26., 500, 0.7, A::M, 660.); p.pill("Cancel", 224., 540., 300., 84., WHITE.a(0.15), WHITE, 32., "tap|LB"); return }
     p.round(REDO, 200., 320., 100., hex(SUNNY), hex(NIGHT), "", "tap|P1"); p.t("Restart", 200., 474., 32., 650, 1., A::M, 300.); p.round(POWER, 548., 320., 100., hex(0xf0405a), WHITE, "", "tap|P2"); p.t("Power off", 548., 474., 32., 650, 1., A::M, 300.) }

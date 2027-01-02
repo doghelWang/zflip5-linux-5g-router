@@ -1,0 +1,640 @@
+#!/usr/bin/python3
+"""flip5-music : music from YouTube on the phone's speakers, played by ytm (github.com/MaheshBhushan/yt-music-cli) and mpv.
+  flip5-music start [WORDS]    Chinese songs, or a search of your own; similar songs follow by themselves
+  flip5-music pause | resume | toggle | next | prev | stop | status
+  flip5-music keep             saves the song that plays now
+  flip5-music download [N] [WORDS]   saves N songs on the phone (20 if not given) for playing without internet; download stop
+  flip5-music list             the saved songs
+  flip5-music run              the program behind it (flip5-music.service, runs only while there is music)
+What to play without words: /etc/flip5/music.json {"search": ["...", "..."]}. Volume: the volume keys of the phone.
+Reading one address from YouTube takes 12 to 19 s through the servers. So a few Chinese songs wait on the phone for a quick start, and the next two
+songs are fetched while one plays (~/.cache/ytm/tracks). Every song stays there, up to 3000 (about 12 GB); then the longest unused ones go. Without internet the music comes from there.
+While the assistant's window is open the music waits and gives the speaker free."""
+import fcntl,glob,importlib.util,json,math,os,random,re,select,socket,subprocess,sys,threading,time
+def _load_src():
+    for p in('/usr/local/sbin/flip5-audio-sources.py',os.path.join(os.path.dirname(os.path.abspath(__file__)),'audio_sources.py')):
+        if os.path.isfile(p):
+            sp=importlib.util.spec_from_file_location('flip5_audio_sources',p); m=importlib.util.module_from_spec(sp); sp.loader.exec_module(m); return m
+    return None
+SRC=_load_src()
+RUN=os.environ.get('MUSIC_RUN','/run/flip5-music'); STATE=RUN+'/state.json'; CTL=RUN+'/ctl'; MPV=RUN+'/mpv.sock'; ASK=os.environ.get('MUSIC_ASK','/run/flip5-music-search'); HOLD=os.environ.get('MUSIC_HOLD','/run/flip5-assistant-open'); BIN='/opt/ytm-cli/bin/'
+VOICE='/run/flip5-volume'; DEV=os.environ.get('MUSIC_DEV','alsa/plughw:0,0'); SILENT='null'; OUT='/run/flip5-audio-out'
+SEARCH=['华语流行热歌','经典华语金曲','国语情歌经典','周杰伦 热门歌曲','陈奕迅 国语歌曲','邓紫棋 热门歌曲','五月天 经典歌曲','林俊杰 热门歌曲','孙燕姿 经典歌曲','王菲 经典歌曲','华语民谣 热门','中文歌曲 热门']
+CACHE=os.path.expanduser('~/.cache/ytm/tracks/'); STOCK=os.path.expanduser('~/.cache/flip5-music.json'); SEEDS,KEEP=8,3000; GET='/run/flip5-music-get'; DL='flip5-music-download'
+def local(i): f=[p for p in glob.glob(CACHE+glob.escape(i)+'.*') if os.path.isfile(p)]; return f[0] if f else None
+def vid(p): q=re.search(r'[?&]v=([\w-]{11})',p or '') or re.search(r'/([\w-]{11})\.\w+$',p or ''); return q and q[1]
+LAST=os.path.expanduser('~/.cache/flip5-music-last.json')      # where it stopped: next time it goes on there
+REST=900      # seconds: paused music closes itself
+def rd(p,d=''):
+    try: return open(p).read().strip()
+    except OSError: return d
+def js(p,d):
+    try: return json.load(open(p))
+    except Exception: return d
+def put(p,o):
+    t='%s.%d'%(p,threading.get_ident())      # several threads write at the same time
+    with open(t,'w') as f: json.dump(o,f,ensure_ascii=False)
+    os.replace(t,p)
+def lib(change=None):
+    """saved songs {id: {title, used}}; change = what to add or alter"""
+    with open(STOCK+'.lock','w') as k:
+        fcntl.flock(k,fcntl.LOCK_EX); d=js(STOCK,{})
+        if change:
+            for i,v in change.items(): d[i]=dict(d.get(i,{}),**v)
+            put(STOCK,d)
+        return d
+def finder(t=60,**m):
+    """asks flip5-music-finder; None = no answer"""
+    try:
+        with socket.socket(socket.AF_UNIX) as k:
+            k.settimeout(t)
+            for n in range(12):      # it is started together with the music and needs a moment
+                try: k.connect('/run/flip5-music-finder/s'); break
+                except (FileNotFoundError,ConnectionRefusedError):
+                    if n==11: return None
+                    time.sleep(.1)
+            k.sendall((json.dumps(m)+'\n').encode()); b=b''
+            while not b.endswith(b'\n'):
+                x=k.recv(65536)
+                if not x: return None
+                b+=x
+        q=json.loads(b); return None if q.get('error') else q
+    except (OSError,ValueError): return None
+def pct(i):
+    """percent of a song that has arrived; None = not known"""
+    v=rd('/run/flip5-music-finder/%s.pct'%i); return int(v) if v.isdigit() else None
+def simple(T):
+    """the texts in simplified characters"""
+    return (finder(5,op='simple',texts=T) or {}).get('texts') or [t.lower() for t in T]
+def src(i): return local(i) or 'http://127.0.0.1:7916/play?v='+i      # flip5-music-finder gives it out while it arrives
+def label(x): return x.get('title','')+(' / '+x['artist'] if x.get('artist') else '')
+def ask(c):
+    """a word for the running program"""
+    with socket.socket(socket.AF_UNIX) as s: s.settimeout(3); s.connect(CTL); s.sendall(c.encode())
+# ---- the program
+def google(proxy,host='www.youtube.com'):
+    """Measure real throughput (not just 0-byte 204) so a crawling 3 KB/s exit never beats a healthy one."""
+    a=time.monotonic()
+    if not proxy:
+        r=subprocess.run(['curl','-4','-s','-o','/dev/null','-m','2','-w','%{http_code}','https://%s/generate_204'%host],capture_output=True,text=True).stdout
+        return 1e9 if r=='204' else None
+    r=subprocess.run(['curl','-4','-s','-o','/dev/null','-m','6','-x',proxy,'-w','%{http_code} %{speed_download} %{size_download}','https://www.youtube.com/'],capture_output=True,text=True).stdout.split()
+    if len(r)>=3 and r[0] in('200','204','301','302','303'):
+        try:
+            spd=float(r[1]); sz=int(r[2])
+            if sz>=4096 and spd>5000: return spd
+        except ValueError: pass
+    # fallback: check 204 so we still work on slow connections if no fast exit exists
+    r2=subprocess.run(['curl','-4','-s','-o','/dev/null','-m','6','-x',proxy,'-w','%{http_code}','https://%s/generate_204'%host],capture_output=True,text=True).stdout
+    return 1.0 if r2=='204' else None
+def wake_proxy(sec=180):
+    """Wake flip5-assistant-proxy (which sleeps sing-box after 60 s idle) so 7913/7914 listen again."""
+    try:
+        with socket.create_connection(('127.0.0.1',7892),1.5) as k:
+            k.sendall(('WARM %d\n'%sec).encode())
+    except OSError:
+        return
+    end=time.monotonic()+3.0
+    while time.monotonic()<end:
+        for port in(7913,7914):
+            try:
+                with socket.create_connection(('127.0.0.1',port),.2): return
+            except OSError: pass
+        time.sleep(.1)
+WAY_CACHE='/tmp/flip5-music-way.json'
+def way(force=False):
+    """home Wi-Fi if YouTube can be reached there, otherwise the fastest working exit of the assistant's proxy.
+    Sticky for 15 min so flip5-music-finder reuses its warm yt-dlp player cache (~9 s vs ~39 s cold)."""
+    wake_proxy(180)
+    if not force:
+        c=js(WAY_CACHE,{})
+        if c and time.time()-c.get('t',0)<900 and 'p' in c:
+            p=c['p']
+            if p=='' and rd('/sys/class/net/wlan0/operstate')=='up': return ''
+            if p:
+                try:
+                    port=int(p.rsplit(':',1)[1])
+                    with socket.create_connection(('127.0.0.1',port),.5): return p
+                except Exception: pass
+    W=(['']if rd('/sys/class/net/wlan0/operstate')=='up' else [])+['http://127.0.0.1:7913','http://127.0.0.1:7914']; R={}
+    T=[threading.Thread(target=lambda p=p:R.__setitem__(p,google(p)),daemon=True) for p in W]; [t.start() for t in T]; end=time.monotonic()+8
+    while time.monotonic()<end and any(t.is_alive() for t in T):
+        if R.get(''): break
+        if ('' not in W or '' in R) and any((v or 0)>=40000 for k,v in R.items() if k): break
+        time.sleep(.05)
+    r=[(v,p) for p,v in list(R.items()) if v]
+    best=max(r)[1] if r else None
+    if best is not None:
+        try: put(WAY_CACHE,dict(p=best,t=time.time()))
+        except OSError: pass
+    return best
+class Mpv:
+    def __init__(s): s.k=None; s.b=b''; s.n=0
+    def on(s):
+        if s.k: return True
+        try: s.k=socket.socket(socket.AF_UNIX); s.k.settimeout(3); s.k.connect(MPV); s.b=b''; return True
+        except OSError: s.k=None; return False
+    def do(s,*a):
+        if not s.on(): return None
+        s.n+=1; i=s.n
+        try:
+            s.k.sendall((json.dumps({'command':list(a),'request_id':i})+'\n').encode()); end=time.monotonic()+3
+            while time.monotonic()<end:
+                while b'\n' in s.b:
+                    l,s.b=s.b.split(b'\n',1); m=json.loads(l)
+                    if m.get('request_id')==i and 'error' in m: return m.get('data') if m['error']=='success' else None
+                x=s.k.recv(65536)
+                if not x: break
+                s.b+=x
+        except (OSError,ValueError): pass
+        s.k.close(); s.k=None; return None
+    def get(s,p): return s.do('get_property',p)
+    def set(s,p,v): return s.do('set_property',p,v)
+def run(save=False):
+    os.umask(0o022); L=[]; ok=False; S=dict(state='starting',title='',artist='',pos=0,len=0,note='Connecting…'); old=[None]
+    TL=threading.Lock()
+    def tell(**k):
+        with TL:
+            S.update(k); x=dict(S)
+            if x!=old[0]: put(STATE,x); old[0]=x
+    if os.path.exists(CTL): os.unlink(CTL)
+    c=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); c.bind(CTL); os.chmod(CTL,0o660); c.listen(4); tell()
+    m=Mpv(); env=dict(os.environ,PATH=BIN+':/usr/bin:/bin',YTM_IPC_PATH=MPV,MPV_HOME='/opt/ytm-cli/mpv',PYTHONUNBUFFERED='1'); paused=False; route=None; spawned=False; WL=js(ASK,{}); WL=js(GET,{}) if save else WL; words=WL.get('words'); names={}
+    mode=['yt']; smeta=dict(kind='yt',ridx=-1,title='',artist='',url='',show='',eps=[],eidx=0); adev=[None,None]
+    def direct_env():
+        nonlocal route
+        route=''
+        for k in('http_proxy','https_proxy','HTTP_PROXY','HTTPS_PROXY'): env.pop(k,None)
+        env['NO_PROXY']=env['no_proxy']='127.0.0.1,localhost'
+    def ensure_mpv(direct=False):
+        nonlocal spawned
+        if direct: direct_env()
+        if m.on() and (not direct or spawned==''): return True
+        halt(); return spawn()
+    def begin_local(v=None):
+        """Instant offline playback from cached tracks (`playid` or random `shuffle`), queuing 12 more local songs."""
+        nonlocal ok
+        have=stock()
+        if v and not local(v): tell(state='error',note='Song not found on phone'); return False
+        if not v:
+            if not have: tell(state='error',note='No songs saved on the phone'); return False
+            v=random.choice(list(have))
+        mode[0]='yt'; smeta.update(kind='yt',ridx=-1)
+        f=local(v); t=have.get(v,{}).get('title') or lib().get(v,{}).get('title') or v
+        names[v]=t; tell(state='starting',kind='yt',vid=v,ridx=-1,note='Loading…',title=t.rsplit(' / ',1)[0],artist=t.rsplit(' / ',1)[1] if ' / ' in t else '',save='local',pos=0,len=0)
+        if not ensure_mpv(direct=False): tell(state='error',note='Player failed to start'); return False
+        print('local play:',v,t,flush=True)
+        m.do('loadfile',f,'replace',*named(v,t)); lib({v:dict(used=int(time.time()))})
+        more(12,v); ok=True; return True
+    def begin_radio(idx):
+        nonlocal ok
+        radios,_=SRC.load_catalog() if SRC else ([],[])
+        if not radios: tell(state='error',note='No radio stations'); return False
+        idx%=len(radios); r=radios[idx]; mode[0]='radio'
+        smeta.update(kind='radio',ridx=idx,title=r['name'],artist=r['sub'],url=r['url'],show=r['name'],eps=[],eidx=0)
+        tell(state='starting',kind='radio',ridx=idx,note='Connecting…',title=r['name'],artist=r['sub'],save='',pos=0,len=0)
+        if not ensure_mpv(direct=True): tell(state='error',note='Player failed to start'); return False
+        print('radio [%d] %s -> %s'%(idx,r['name'],r['url']),flush=True)
+        m.do('loadfile',r['url'],'replace',*named('',r['name'])); ok=True; return True
+    def begin_pod(info):
+        nonlocal ok
+        feed=info.get('feed') or ''; show=info.get('show') or '播客'; idx=int(info.get('idx') or 0)
+        ep_url=info.get('url') or ''; ep_title=info.get('title') or ''; ep_date=info.get('date') or ''
+        eps=list(info.get('eps') or [])
+        mode[0]='podcast'
+        tell(state='starting',kind='podcast',ridx=-1,note='Loading…',title=ep_title or show,artist=show,save='',pos=0,len=0)
+        if not ep_url and feed and SRC:
+            try: eps=SRC.fetch_episodes(feed,limit=25)
+            except Exception as e: print('podcast rss:',e,flush=True); eps=[]
+            if eps:
+                idx=max(0,min(idx,len(eps)-1)); ep=eps[idx]; ep_url=ep['url']; ep_title=ep['title']; ep_date=ep.get('date','')
+        if not ep_url: tell(state='error',kind='podcast',note='Could not load podcast'); return False
+        sub=show+(' · '+ep_date if ep_date else '')
+        smeta.update(kind='podcast',ridx=-1,title=ep_title or show,artist=sub,url=ep_url,show=show,feed=feed,eps=eps,eidx=idx)
+        if not ensure_mpv(direct=True): tell(state='error',note='Player failed to start'); return False
+        print('podcast %s [%d] -> %s'%(show,idx,ep_title),flush=True)
+        m.do('loadfile',ep_url,'replace',*named('',ep_title or show)); ok=True
+        if not eps and feed and SRC:
+            def _bg():
+                try:
+                    e=SRC.fetch_episodes(feed,limit=25)
+                    if mode[0]=='podcast' and smeta.get('feed')==feed and e: smeta['eps']=e
+                except Exception: pass
+            threading.Thread(target=_bg,daemon=True).start()
+        return True
+    def ytm(*a,t=60):
+        try: r=subprocess.run([BIN+'ytm','--json',*a],capture_output=True,text=True,timeout=t,env=env)
+        except subprocess.TimeoutExpired: return None
+        if r.returncode: print('ytm',a[0],':',(r.stderr or r.stdout).strip()[-200:],flush=True); return None
+        try: return json.loads(r.stdout)
+        except ValueError: return {}
+    def halt():
+        """Stop mpv and clear cached audio-device/volume state (`adev`) so respawned mpv always re-applies real output."""
+        m.do('quit'); m.k=None; adev[:]=[None,None]; subprocess.run(['pkill','-f','input-ipc-server='+MPV],stderr=subprocess.DEVNULL); time.sleep(.3)
+    def spawn():
+        """ytm's own mpv, first on the silent device; the loop below gives it the speaker"""
+        c="from ytm import config as g,cli;o=g.load;g.load=lambda *a,**k:(lambda c:(c['audio'].update(control='player',device='null',volume=30),c['behaviour'].update(autoplay_radio=False),c)[2])(o());\nwith cli.player() as p: pass"
+        try: subprocess.run([BIN+'python3','-c',c],timeout=20,env=env,stdout=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired: pass
+        nonlocal spawned
+        adev[:]=[None,None]; spawned=route; return m.on()
+    def named(f,t): return ['force-media-title=%%%d%%%s'%(len(t.encode()),t)] if t else []
+    def path(force=False):
+        """looks for the way to YouTube again and tells it to everything started from now on"""
+        nonlocal route
+        w=way(force=force); route=w
+        for k in('http_proxy','https_proxy','HTTP_PROXY','HTTPS_PROXY'):
+            env.pop(k,None)
+            if w: env[k]=w
+        env['NO_PROXY']=env['no_proxy']='127.0.0.1,localhost'; print('way:','none' if w is None else w or 'home Wi-Fi',flush=True); return w is not None
+    def find(q):
+        r=finder(20,op='search',q=q,n=50 if save else 20,way=route or '') or ytm('search',q,'-n','50' if save else '20',t=20); r=r.get('tracks') if isinstance(r,dict) else None
+        for x in r or []: names[x.get('video_id')]=label(x)
+        return [x for x in r or [] if x.get('video_id') and (words or 90<=(x.get('duration_seconds') or 200)<=480)]
+    def stock(): h={vid(p) for p in glob.glob(CACHE+'*')}; return {k:v for k,v in lib().items() if k in h}
+    def more(n,but=None):
+        """some saved songs at the end of the queue"""
+        h=[k for k in stock() if k!=but]
+        for k in random.sample(h,min(n,len(h))): m.do('loadfile',local(k),'append')
+        return bool(h)
+    went=[bool(words)]      # only the very first start goes on with the last song
+    def begin():
+        """finds a way and a song. False = not now"""
+        nonlocal ok, route
+        was_yt=(mode[0]=='yt')
+        again=ok and m.on() and was_yt
+        if not again: halt(); tell(state='starting',kind='yt',ridx=-1,note='Connecting…',title='',artist='',save='',pos=0,len=0)
+        else: tell(state='starting',kind='yt',ridx=-1,note='Looking for songs…',title='',artist='',save='',pos=0,len=0)
+        if not was_yt: route=None
+        mode[0]='yt'; smeta.update(kind='yt',ridx=-1)
+        near=True if again and words and route is not None else path(); have=stock()
+        if again and route!=spawned: halt(); again=False
+        if not again: spawn()
+        if words:      # already on the phone? the title is in the words, and what is left is the singer
+            def fits(v):
+                t,_,a=v.partition(' / '); t=re.sub(r'\s*[(（\[].*','',t).strip().lower(); w=sw; rest=re.sub(r'[\s的，。]|歌曲?|唱','',w.replace(t,'',1)) if t and t in w else None
+                return t and rest is not None and len(t)>1 and (not rest or len(set(rest)&set(a.lower()))*2>=len(set(rest)))
+            K=list(have); *TT,sw=simple([have[k].get('title','') for k in K]+[words]); hit=[k for k,t in zip(K,TT) if fits(t)]; have={k:have[k] for k in hit}
+        o=js(LAST,{}) if not words and not again and not went[0] else {}; went[0]=True
+        if o.get('id') and time.time()-o.get('t',0)<14*86400 and (local(o['id']) or near):      # the song of last time, at the same place, and what came after it
+            i=o['id']; t=o.get('title') or ''; names[i]=t; tell(note='Loading…',title=t.rsplit(' / ',1)[0]); opt=','.join(named(i,t)+['start=%d'%max(0,int(o.get('pos',0))-3)])
+            if m.on() and m.do('loadfile',src(i),'replace',opt) is not None or m.get('playlist-count'):
+                for q in o.get('next',[])[:12]:
+                    if local(q[0]) or near: names[q[0]]=q[1]; m.do('loadfile',src(q[0]),'append',*named('',q[1]))
+                print('goes on with the last song',flush=True); o.get('next') or more(6,i); return True
+        if have and (not words or hit):
+            for i in random.sample(sorted(have,key=lambda k:(have[k].get('used',0),random.random()))[:max(8,len(have)//2)],min(3,len(have))):
+                tell(note='Loading…',title=have[i].get('title','').rsplit(' / ',1)[0])
+                if m.on() and m.do('loadfile',local(i),'replace',*named(i,have[i].get('title',''))) is not None or m.get('playlist-count'): lib({i:dict(used=int(time.time()))}); print('from the phone:',have[i].get('title'),flush=True); words or more(6,i); return True
+        if not near: tell(state='error',note='YouTube cannot be reached right now'); return False
+        for n in range(3):
+            q=words or random.choice(L); tell(note='Looking for songs…'); r=find(q)
+            if not r:
+                if not path(force=True): break
+                if route!=spawned: halt(); spawn()
+                continue
+            more_of=[]
+            if words:      # the result that holds most of the spoken words (singer and title) and little else
+                R=r[:15]; *TT,w=simple([label(y) for y in R]+[words]); w=re.sub(r'[\s，。]|的?歌曲?$|的$','',w); W=set(w)-{'的'}
+                fit=[len(W&set(t))-.04*len(re.sub(r'\W','',t)) for t in TT]; k=sorted(range(len(R)),key=lambda k:-fit[k])[min(n,len(R)-1)]; x=R[k]; a=TT[k].rpartition(' / ')[2]
+                S1=[(sum(1 for t in TT if t.endswith(' / '+b)),b) for b in {t.rpartition(' / ')[2] for t in TT} if len(w)<=len(b) and len(W&set(b))>=.75*len(W)]
+                if S1:      # a singer, not a song: several songs of his
+                    a=max(S1)[1]; P=[y for y,t in zip(R,TT) if t.endswith(' / '+a)]; random.shuffle(P); x=P[0]; more_of=P[1:9]
+                elif len(W&set(TT[k]))<len(W):      # not among the songs: music videos, but only one that has every spoken word
+                    V=[y for y in (finder(20,op='search',q=q,n=12,kind='videos',way=route or '') or {}).get('tracks',[]) if 60<=(y.get('duration_seconds') or 200)<=600]
+                    for y,t in zip(V,simple([label(y) for y in V]) if V else []):
+                        if W<=set(t) and len(re.sub(r'\W','',t))<=len(w)+14: x=y; names[y['video_id']]=label(y); break
+            else: x=random.choice(r[:15])
+            i=x['video_id']; t=label(x); print('search "%s" -> %s'%(q,t),flush=True); tell(note='Loading…',title=x.get('title') or '',artist=x.get('artist') or ''); f=local(i)
+            if not f and finder(5,op='way',way=route or '') is not None: f=src(i)
+            if f and m.on(): m.do('loadfile',f,'replace',*named(i,t)); good=True
+            else: good=ytm('play',i) is not None and m.on()
+            if good:
+                for y in more_of: m.do('loadfile',src(y['video_id']),'append',*named('',label(y)))
+                return True
+        tell(state='error',note='No song found. Please try again.'); return False
+    def fetch(i,why):
+        """one song onto the phone"""
+        t=time.monotonic()
+        finder(150,op='save',id=i,way=route or '')
+        if not local(i):
+          try: subprocess.run([BIN+'python3','-c','import sys;from ytm import cache;cache.download(sys.argv[1],cap_bytes=None)',i],timeout=240,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)      # ytm itself would stop at 2 GB
+          except subprocess.TimeoutExpired: pass
+        got=local(i); print('%s %s %s in %.0f s'%('saved' if got else 'could not save',why,names.get(i,i),time.monotonic()-t),flush=True)
+        if got:
+            lib({i:dict(title=names.get(i) or lib().get(i,{}).get('title') or '')}); F=[p for p in glob.glob(CACHE+'*') if os.path.isfile(p)]
+            if len(F)>KEEP:
+                d=lib()
+                for p in sorted(F,key=lambda p:(d.get(vid(p),{}).get('used',0),os.path.getmtime(p)))[:len(F)-KEEP]: os.unlink(p)
+        return got
+    if save:
+        n=max(1,min(500,int(WL.get('n') or 20))); done=[0]; fails=[0]; seen=set(); lock=threading.Lock(); Q=[]; L=WL.get('search') or SEARCH
+        tell(state='saving',note='Connecting…',pos=0,len=n)
+        if not path(): tell(state='error',note='YouTube cannot be reached right now'); time.sleep(8); return
+        def more():
+            """next song to save, no song twice"""
+            with lock:
+                for _ in range(4):
+                    while Q:
+                        x=Q.pop(0)
+                        if x not in seen and not local(x): seen.add(x); return x
+                    if words and _: return None
+                    f=[x['video_id'] for x in find(words or random.choice(L))]
+                    if not words: random.shuffle(f); f=f[:5]
+                    Q.extend(f)
+        def work():
+            while fails[0]<6:
+                with lock:
+                    if done[0]>=n: return
+                    done[0]+=1      # taken; given back if it fails
+                x=more()
+                if x: now_.add(x)
+                got=x and fetch(x,'for later'); now_.discard(x)
+                if got: fails[0]=0; good.append(x); tell(note='',pos=len(good),title=names.get(x,''))
+                else:
+                    with lock: done[0]-=1
+                    fails[0]+=1
+                    if not x: return
+        good=[]; now_=set()
+        def tick():
+            while S['state']=='saving': tell(pct=min(99,int((100*len(good)+sum(pct(x) or 0 for x in list(now_)))/n))); time.sleep(.7)
+        threading.Thread(target=tick,daemon=True).start(); tell(note=''); T=[threading.Thread(target=work) for _ in range(min(3,n))]; [t.start() for t in T]; [t.join() for t in T]
+        print('saved',len(good),'of',n,flush=True); tell(state='saved',note='',pos=len(good)); time.sleep(6); return
+    def prepare():
+        """Background prefetch worker: caches the next two YouTube tracks only while actively playing (`pos >= 12 s`)
+        so rapid `next` skips and cold starts are never starved by background downloads."""
+        z=Mpv(); bad=0; skip={}
+        while 1:
+            time.sleep(3)
+            try:
+                if not ok or mode[0]!='yt' or S.get('state')!='playing' or bad>2 and (time.sleep(60),path())[1] is None: continue
+                if route: wake_proxy(180)
+                l=z.get('playlist') or []; pos=next((k for k,e in enumerate(l) if e.get('current')),None); at=z.get('time-pos') or 0
+                if pos is None or at<12: continue
+                if pos==len(l)-1:
+                    if at>20:
+                        q=finder(40,op='radio',id=vid(l[pos]['filename']),n=12,way=route) if route is not None else None
+                        if q and q.get('tracks'):
+                            have={vid(e['filename']) for e in l}
+                            for x in q['tracks']:
+                                if x['video_id'] not in have: names[x['video_id']]=label(x); z.do('loadfile',src(x['video_id']),'append',*named('',label(x)))
+                        elif route is not None: q=ytm('radio','-n','10',t=90)
+                        if q is None:      # no internet: go on with songs from the phone
+                            bad+=1; path(); have=stock()
+                            for i in random.sample(sorted(have),min(10,len(have))):
+                                if i!=vid(l[pos]['filename']): z.do('loadfile',local(i),'append')
+                        else: bad=0; names.update({x['video_id']:label(x) for x in q.get('tracks',[])})
+                    continue
+                todo=[e for e in l[pos+1:pos+3] if '://' in e['filename'] and skip.get(vid(e['filename']),0)<2]
+                if todo:
+                    e=todo[0]; i=vid(e['filename']); f=local(i) or fetch(i,'next')
+                    if not f: 
+                        skip[i]=skip.get(i,0)+1; bad+=1; path(); have=stock(); have.pop(vid(l[pos]['filename']),None)
+                        if have and bad>1 and '://' in l[pos+1]['filename']:      # the link is bad: something from the phone comes first
+                            z.do('loadfile',local(random.choice(sorted(have))),'append'); n=z.get('playlist-count')
+                            if n==len(l)+1 and z.get('playlist-pos')==pos: z.do('playlist-move',n-1,pos+1)
+                        continue
+                    bad=0; l=z.get('playlist') or []; k=next((k for k,q in enumerate(l) if q['filename']==e['filename'] and not q.get('current')),None)
+                    if k is not None:      # the address in the queue becomes the file
+                        t=e.get('title') or ''; z.do('loadfile',f,'append',*named(f,t)); n=z.get('playlist-count')
+                        if n==len(l)+1: z.do('playlist-move',n-1,k); z.do('playlist-remove',k+1)
+                    continue
+                have=stock(); fresh=[k for k in have if not have[k].get('used')]
+                if len(fresh)<SEEDS-2 and at>25:
+                    r=[x for x in find(random.choice(L))[:15] if x['video_id'] not in have]
+                    if r:
+                        x=random.choice(r)
+                        if fetch(x['video_id'],'for a quick start'): bad=0
+                        else: bad+=1; path()
+                    else: bad+=1; path()
+            except Exception as e: print('prepare:',repr(e),flush=True); time.sleep(10)
+    def commands(t):
+        end=time.monotonic()+t; o=[]
+        while 1:
+            if not select.select([c],[],[],max(0,end-time.monotonic()) if not o else 0)[0]: return o
+            k,_=c.accept(); k.settimeout(1)
+            try:
+                buf=b''
+                while len(buf)<8192:
+                    chunk=k.recv(4096)
+                    if not chunk: break
+                    buf+=chunk
+                if buf: o.append(buf.decode().strip())
+            except OSError: pass
+            k.close()
+    kept={}      # id: saving | failed
+    def keep(i,t):
+        kept[i]='saving'; names.setdefault(i,t); kept[i]='' if local(i) or fetch(i,'this song') else 'failed'
+    noted_at=[0.,0.]      # last written, paused since
+    known=['','']; tries=0; last=(None,0.); moved=time.monotonic(); idle=0; ear=None; heard=0.; miss=0; noted=set(); oops=('',0.)
+    tone=next((l[3:].strip() for l in rd('/opt/ytm-cli/mpv/mpv.conf').split('\n') if l.startswith('af=')),'')      # correction for the speakers only
+    L=WL.get('search') or SEARCH
+    if WL.get('mode')=='radio': ok=begin_radio(int(WL.get('idx') or 0))
+    elif WL.get('mode')=='podcast': ok=begin_pod(WL)
+    elif WL.get('mode')=='local': ok=begin_local(WL.get('vid'))
+    else: ok=begin()
+    threading.Thread(target=prepare,daemon=True).start()
+    while 1:
+        now=time.monotonic()
+        for q in commands(.5):
+            print('told:',q[:120],flush=True)
+            if q.startswith('playid '):
+                tries=miss=0; paused=False; known[:]=['','']; ok=begin_local(q[7:].strip()); moved=now=time.monotonic(); continue
+            if q=='shuffle':
+                tries=miss=0; paused=False; known[:]=['','']; ok=begin_local(None); moved=now=time.monotonic(); continue
+            if q.startswith('radio '):
+                tries=miss=0; paused=False; ok=begin_radio(int(q[6:].strip() or 0)); moved=now=time.monotonic(); continue
+            if q.startswith('pod '):
+                tries=miss=0; paused=False
+                try: ok=begin_pod(json.loads(q[4:]))
+                except ValueError: ok=False
+                moved=now=time.monotonic(); continue
+            if q.startswith('seek '):
+                try: m.do('seek',float(q[5:]),'relative')
+                except ValueError: pass
+                moved=now=time.monotonic(); continue
+            if q=='yt':
+                words=None; tries=miss=0; known[:]=['','']; paused=False; ok=begin(); moved=now=time.monotonic(); continue
+            if q.startswith('find '):
+                was=ok; before=(m.get('path'),words,mode[0]); words=q[5:].strip(); tries=0; known[:]=['','']; ok=begin()
+                if ok: paused=False
+                elif was and before[0] and m.get('path')==before[0]: ok=True; words=before[1]; mode[0]=before[2]; oops=(S['note'],time.monotonic()+10)      # nothing found: the song that plays goes on
+                moved=now=time.monotonic(); continue
+            if q=='toggle': q='resume' if paused or not ok else 'pause'
+            if q!='pause': heard=0.
+            if q=='pause': paused=True
+            elif q=='keep':
+                if mode[0]=='yt':
+                    i=vid(m.get('path'))
+                    if i and kept.get(i)!='saving' and not local(i): threading.Thread(target=keep,args=(i,known[1]),daemon=True).start(); time.sleep(.05)
+            elif q in('resume','next','prev'):
+                paused=False; moved=now
+                if not ok:
+                    tries=0
+                    if mode[0]=='radio': ok=begin_radio(smeta['ridx'])
+                    elif mode[0]=='podcast': ok=begin_pod(dict(feed=smeta.get('feed',''),show=smeta['show'],idx=smeta['eidx'],url=smeta['url'],title=smeta['title'],eps=smeta['eps']))
+                    else: ok=begin()
+                elif q!='resume':
+                    if mode[0]=='radio':
+                        ok=begin_radio(smeta['ridx']+(1 if q=='next' else -1))
+                    elif mode[0]=='podcast':
+                        eps=smeta.get('eps') or []
+                        if eps:
+                            ni=(smeta['eidx']+(1 if q=='next' else -1))%len(eps); ep=eps[ni]
+                            ok=begin_pod(dict(feed=smeta.get('feed',''),show=smeta['show'],idx=ni,url=ep['url'],title=ep['title'],date=ep.get('date',''),eps=eps))
+                    else:
+                        if q=='next' and (m.get('playlist-pos') or 0)>=(m.get('playlist-count') or 1)-1: more(6,vid(m.get('path')))
+                        m.do('playlist-next' if q=='next' else 'playlist-prev'); tell(state='starting',note='Loading…',title='',artist='')
+            elif q=='stop': halt(); tell(state='off'); return
+        if not ok: continue
+        # same steps as the assistant's voice, a little softer: songs are much denser than speech and the speakers are tiny
+        u=js(OUT,{}); where=DEV if DEV=='null' or not u else 'alsa/'+u['dev']
+        if u.get('dev')!=ear:
+            if ear and not u and not paused: paused=True; heard=now; print('headphones gone: pause',flush=True)      # never go on loudly from the speakers
+            if u and paused and heard and now-heard<300: paused=False; heard=0.; print('headphones back: go on',flush=True)
+            ear=u.get('dev'); adev[1]=None
+        try: v=js(VOICE,{}); g=min(.9,max(0.,float(v.get('volume_bt',.11)))) if u else min(.9,max(0.,float(v.get('volume',.5))))*.6
+        except (TypeError,ValueError): g=.1
+        if g!=adev[1] and m.set('volume',100*g**(1/3)) is None and m.k: adev[1]=g
+        # one hand on the speaker: silent device while paused or while the assistant is there
+        wait=os.path.exists(HOLD) or os.path.exists('/run/flip5-call'); quiet=paused or wait
+        if u and adev[0]==SILENT and not quiet:      # the microphone of the headphones was open just now: both sides starting the music channel at once can break it
+            try: quiet=-1<time.time()-os.stat('/run/flip5-headset-mic').st_mtime<1
+            except OSError: pass
+        if quiet:
+            if m.get('pause') is False: m.set('pause',True)
+            if adev[0]!=SILENT: m.set('audio-device',SILENT); adev[0]=SILENT
+        else:
+            if adev[0]!=where:
+                m.set('af','' if u else tone); m.set('audio-samplerate',int(u.get('rate') or 48000)); m.set('alsa-buffer-time',500000 if u else 100000); m.set('alsa-periods',10 if u else 4); m.set('audio-device',where); adev[0]=where; moved=now
+            if m.get('pause'): m.set('pause',False); moved=now
+        pos=m.get('time-pos'); now_at=m.get('path'); meta=m.get('metadata') or {}; title=m.get('media-title') or ''
+        if (now_at,pos)!=last or quiet: last=(now_at,pos); moved=now
+        if pos and pos>5: tries=miss=0
+        if pos is None and not quiet and now-moved>2 and m.get('idle-active'):      # refused or broken: do not wait, look again
+            if mode[0]=='podcast' and last[1] and last[1]>10 and smeta.get('eps'):
+                ni=smeta['eidx']+1
+                if ni<len(smeta['eps']):
+                    ep=smeta['eps'][ni]; ok=begin_pod(dict(feed=smeta.get('feed',''),show=smeta['show'],idx=ni,url=ep['url'],title=ep['title'],date=ep.get('date',''),eps=smeta['eps'])); moved=time.monotonic(); continue
+            miss+=1; print('nothing plays, try',miss,flush=True); tell(state='starting',note='Trying again…')
+            if miss>3: ok=False; miss=0; tell(state='error',note='Stream unavailable. Please try another.' if mode[0]!='yt' else 'YouTube does not answer. Please try again.')
+            elif mode[0]=='radio': ok=begin_radio(smeta['ridx'])
+            elif mode[0]=='podcast': ok=begin_pod(dict(feed=smeta.get('feed',''),show=smeta['show'],idx=smeta['eidx'],url=smeta['url'],title=smeta['title'],eps=smeta['eps']))
+            else: path(force=True); ok=begin()
+            moved=time.monotonic(); continue
+        if mode[0]=='radio':
+            icy=(meta.get('icy-title') or '').strip()
+            t_=icy or smeta['title']; a_=(smeta['show']+' · '+smeta['artist']) if icy else smeta['artist']
+            if pos is None and not quiet: tell(state='starting',kind='radio',ridx=smeta['ridx'],note='Connecting…',title=smeta['title'],artist=smeta['artist'],save='',pos=0,len=0)
+            else: tell(state='waiting' if wait and not paused else 'paused' if paused else 'playing',kind='radio',ridx=smeta['ridx'],note=oops[0] if now<oops[1] else 'Headphones off, paused' if paused and heard and now-heard<600 else '',out=(js(OUT,{}).get('name') or ''),title=t_,artist=a_,save='',pct=None,pos=int(pos or 0),len=0)
+            i=None
+        elif mode[0]=='podcast':
+            if pos is None and not quiet: tell(state='starting',kind='podcast',ridx=-1,note='Loading…',title=smeta['title'],artist=smeta['artist'],save='',pos=0,len=0)
+            else: tell(state='waiting' if wait and not paused else 'paused' if paused else 'playing',kind='podcast',ridx=-1,note=oops[0] if now<oops[1] else 'Headphones off, paused' if paused and heard and now-heard<600 else '',out=(js(OUT,{}).get('name') or ''),title=smeta['title'],artist=smeta['artist'],save='',pct=None,pos=int(pos or 0),len=int(m.get('duration') or 0))
+            i=None
+        else:
+            a=meta.get('artist') or meta.get('uploader') or meta.get('channel') or ''
+            if title.startswith(('http','watch?')): title=S['title']
+            i=vid(now_at)
+            if i and i!=known[0]:
+                known[:]=[i,names.get(i) or lib().get(i,{}).get('title') or '']
+                if local(i): lib({i:dict(used=int(time.time()))})
+            if i and known[1]: title=known[1]
+            if i and i not in noted and local(i): noted.add(i); known[1] and lib({i:dict(title=known[1],used=int(time.time()))})
+            a=re.sub(r' - Topic$','',a)
+            if ' / ' in title: title,a=title.rsplit(' / ',1)
+            if pos is None and not quiet: tell(state='starting',kind='yt',vid=i or '',ridx=-1,note='Loading…',title=title or S['title'])
+            else: tell(state='waiting' if wait and not paused else 'paused' if paused else 'playing',kind='yt',vid=i or '',ridx=-1,note=oops[0] if now<oops[1] else 'Headphones off, paused' if paused and heard and now-heard<600 else '',out=(js(OUT,{}).get('name') or ''),title=title or S['title'],artist=a,save='' if not i else 'local' if local(i) else kept.get(i) or 'no',pct=pct(i) if i and kept.get(i)=='saving' else None,pos=int(pos or 0),len=int(m.get('duration') or 0))
+        if i and pos is not None and ok and (now-noted_at[0]>20 and not quiet or paused and not noted_at[1]):
+            l=m.get('playlist') or []; k=next((k for k,e in enumerate(l) if e.get('current')),0); noted_at[0]=now
+            try: put(LAST,dict(id=i,title=known[1] or title,pos=int(pos),t=int(time.time()),next=[[vid(e['filename']),names.get(vid(e['filename'])) or lib().get(vid(e['filename']),{}).get('title') or ''] for e in l[k+1:k+13] if vid(e['filename'])]))
+            except OSError: pass
+        noted_at[1]=(noted_at[1] or now) if paused else 0.
+        if paused and now-noted_at[1]>REST: print('paused for long: closed, the place is kept',flush=True); halt(); tell(state='off'); return
+        if now-moved>45:
+            tries+=1; print('no progress for 45 s, try',tries,flush=True); adev[:]=[None,None]
+            if tries>3: halt(); ok=False; tell(state='error',note='Stream unavailable. Please try another.' if mode[0]!='yt' else 'YouTube does not answer. Please try again.')
+            elif mode[0]=='radio': ok=begin_radio(smeta['ridx'])
+            elif mode[0]=='podcast': ok=begin_pod(dict(feed=smeta.get('feed',''),show=smeta['show'],idx=smeta['eidx'],url=smeta['url'],title=smeta['title'],eps=smeta['eps']))
+            else: ok=begin()
+            moved=time.monotonic()
+def active(): return subprocess.run(['systemctl','is-active','-q','flip5-music']).returncode==0
+def main(a):
+    x=a[0] if a else 'status'
+    if x in('run','save'): return run(x=='save')
+    if x=='status':
+        s=js(STATE,{}) if active() else {}; print('off' if not s else ' '.join(str(q) for q in (s['state'],'|',s['title'],'|',s['artist'],'| %d:%02d of %d:%02d'%(s['pos']//60,s['pos']%60,s['len']//60,s['len']%60),s['note']))); return
+    if os.geteuid(): sys.exit('Please run it with sudo.')
+    if x=='warm':
+        w=way()
+        if w is not None: finder(60,op='warm',way=w)
+        return
+    if x=='yt':
+        if active():
+            try: return ask('yt')
+            except OSError: pass
+        return main(['start'])
+    if x=='list':
+        d=js(STOCK,{}); h=sorted(d.get(i,{}).get('title') or i for i in map(vid,glob.glob(CACHE+'*')) if i); print('\n'.join(h)); return print(len(h),'songs on the phone')
+    if x=='download':
+        if a[1:]==['stop']: subprocess.run(['systemctl','stop',DL]); return
+        num=bool(a[1:] and a[1].isdigit()); n=int(a[1]) if num else 20; w=' '.join(a[2 if num else 1:]).strip()
+        put(GET,dict(n=n,words=w[:150] or None,search=js('/etc/flip5/music.json',{}).get('search'))); subprocess.run(['systemctl','restart',DL]); return print('saving',n,'songs on the phone')
+    if x=='playid' and a[1:]:
+        v=a[1].strip()
+        if active():
+            try: return ask('playid '+v)
+            except OSError: pass
+        put(ASK,dict(mode='local',vid=v))
+        vj=js('/etc/flip5/voice.json',{}); put(VOICE,dict(volume=vj.get('volume',.5),volume_bt=vj.get('volume_bt',.11)))
+        if not js(OUT,{}): subprocess.run(['/usr/local/sbin/flip5-bt','recall'],stderr=subprocess.DEVNULL)
+        subprocess.run(['systemctl','restart','flip5-music']); return
+    if x=='shuffle':
+        if active():
+            try: return ask('shuffle')
+            except OSError: pass
+        put(ASK,dict(mode='local',vid=None))
+        vj=js('/etc/flip5/voice.json',{}); put(VOICE,dict(volume=vj.get('volume',.5),volume_bt=vj.get('volume_bt',.11)))
+        if not js(OUT,{}): subprocess.run(['/usr/local/sbin/flip5-bt','recall'],stderr=subprocess.DEVNULL)
+        subprocess.run(['systemctl','restart','flip5-music']); return
+    if x=='radio':
+        idx=int(a[1]) if a[1:] and a[1].lstrip('-').isdigit() else 0
+        if active():
+            try: return ask('radio %d'%idx)
+            except OSError: pass
+        put(ASK,dict(mode='radio',idx=idx))
+        vj=js('/etc/flip5/voice.json',{}); put(VOICE,dict(volume=vj.get('volume',.5),volume_bt=vj.get('volume_bt',.11)))
+        if not js(OUT,{}): subprocess.run(['/usr/local/sbin/flip5-bt','recall'],stderr=subprocess.DEVNULL)
+        subprocess.run(['systemctl','restart','flip5-music']); return
+    if x=='podcast':
+        if not a[1:]: sys.exit('usage: flip5-music podcast <json_or_feed> [ep_idx] [show]')
+        info=json.loads(a[1]) if a[1].startswith('{') else dict(feed=a[1],idx=int(a[2]) if len(a)>2 and a[2].isdigit() else 0,show=a[3] if len(a)>3 else '播客')
+        info['mode']='podcast'
+        if active():
+            try: return ask('pod '+json.dumps(info,ensure_ascii=False))
+            except OSError: pass
+        put(ASK,info)
+        vj=js('/etc/flip5/voice.json',{}); put(VOICE,dict(volume=vj.get('volume',.5),volume_bt=vj.get('volume_bt',.11)))
+        if not js(OUT,{}): subprocess.run(['/usr/local/sbin/flip5-bt','recall'],stderr=subprocess.DEVNULL)
+        subprocess.run(['systemctl','restart','flip5-music']); return
+    if x=='seek' and a[1:]:
+        if active(): ask('seek '+a[1])
+        return
+    if x=='start':
+        w=' '.join(a[1:]).strip(' 。，！？.,!?、')
+        w=re.sub(r'^(请|帮我|给我|我想听|我要听|想听|播放|放|听|来|搜索|搜|找|一首|一下|一个|please|play|search for|search|\s)+(?=.)','',w,flags=re.I).strip() or w
+        if active() and not w: return ask('resume')
+        if active() and js(STATE,{}).get('state')!='error':
+            try: return ask('find '+w[:150])
+            except OSError: pass
+        put(ASK,dict(words=w[:150] or None,search=js('/etc/flip5/music.json',{}).get('search')))      # /etc/flip5 is closed for the player
+        vj=js('/etc/flip5/voice.json',{}); put(VOICE,dict(volume=vj.get('volume',.5),volume_bt=vj.get('volume_bt',.11)))
+        if not js(OUT,{}): subprocess.run(['/usr/local/sbin/flip5-bt','recall'],stderr=subprocess.DEVNULL)      # calls the headphones used last
+        subprocess.run(['systemctl','restart','flip5-music'])
+    elif x=='stop': subprocess.run(['systemctl','stop','flip5-music'])
+    elif x in('pause','resume','toggle','next','prev','keep'):
+        if active(): ask(x)
+        elif x in('resume','toggle'): main(['start'])
+        else: print('no music')
+    else: print(__doc__)
+main(sys.argv[1:])

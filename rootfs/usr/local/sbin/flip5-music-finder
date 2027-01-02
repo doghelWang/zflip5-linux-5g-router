@@ -1,0 +1,191 @@
+#!/opt/ytm-cli/bin/python3
+"""flip5-music-finder : stays ready for flip5-music, because starting ytm and yt-dlp anew for every song costs 25 s through the servers.
+One JSON line in, one out (/run/flip5-music-finder/s): {"op":"search","q":..,"n":..} {"op":"url","id":..} {"op":"save","id":..} {"op":"warm"}, each with "way" = proxy or ''.
+Uses the same parts as ytm (ytmusicapi, yt-dlp, deno), without an account. It sends nothing on its own."""
+import glob,http.server,json,os,re,socket,sys,threading,time
+import requests,yt_dlp
+from ytmusicapi import YTMusic
+try: from zhconv import convert
+except ImportError: convert=lambda t,_:t
+simple=lambda t:convert(t,'zh-cn').lower()      # YouTube often writes 紅豆 where he says 红豆
+S='/run/flip5-music-finder/s'; C=os.path.expanduser('~/.cache/ytm/tracks/'); os.makedirs(C+'.tmp',exist_ok=True); K={}; LOCK=threading.Lock()
+def pct(i,v):
+    """how much of a song has arrived, for the screen; None = finished"""
+    p='/run/flip5-music-finder/%s.pct'%i
+    try:
+        if v is None: os.unlink(p)
+        else:
+            with open(p+'.new','w') as f: f.write(str(v))
+            os.replace(p+'.new',p)
+    except OSError: pass
+class Quiet:
+    def debug(s,m): pass
+    warning=debug
+    def error(s,m): print(m[:160],flush=True)
+class Way:
+    """everything that belongs to one way to YouTube, with its open connections"""
+    def __init__(s,p):
+        s.p=p; s.born=time.time(); s.lock=threading.Lock(); s.proxies={'http':p,'https':p} if p else {'http':'','https':''}
+        s.web=requests.Session(); s.web.trust_env=False; s.web.proxies=dict(s.proxies) if p else {}; s.yt=None; s.dl=s.new()
+    def new(s):
+        # Reuse optional signed-in Chrome profile (`BASICTEXT` avoids keyring prompt) so datacenter proxy exits pass YouTube's bot check.
+        o=dict(format='bestaudio',noplaylist=True,logger=Quiet(),retries=1,js_runtimes={'deno':{}},proxy=s.p or '',socket_timeout=15,extractor_args={'youtube':{'skip':['hls','dash','translated_subs']}})
+        if os.path.isdir('/var/lib/flip5/youtube/chrome/Default'): o['cookiesfrombrowser']=('chrome','/var/lib/flip5/youtube/chrome/Default','BASICTEXT')
+        return yt_dlp.YoutubeDL(o)
+    def fresh(s):
+        """new connections; the one that works is kept"""
+        s.web=requests.Session(); s.web.trust_env=False; s.web.proxies=dict(s.proxies) if s.p else {}; s.yt=None; return s.web
+    def music(s):
+        if not s.yt: s.yt=YTMusic(language='zh_CN',requests_session=s.web)
+        return s.yt
+    def info(s,i):
+        with s.lock:
+            e=s.dl.extract_info('https://music.youtube.com/watch?v='+i,download=False)
+            return dict(url=e['url'],ext=e.get('ext') or 'webm',size=e.get('filesize') or 0,headers=e.get('http_headers') or {})
+def way(p):
+    with LOCK:
+        w=K.get(p)
+        if not w or time.time()-w.born>6*3600: w=K[p]=Way(p)      # a fresh one now and then
+        return w
+class Job:
+    """one song on its way to the phone. It can be played while it arrives (Play below)"""
+    def __init__(s,w,i): s.w=w; s.i=i; s.n=0; s.full=0; s.ext='webm'; s.error=''; s.end=threading.Event(); s.news=threading.Condition(); s.t=C+'.tmp/%s.%d'%(i,int(time.time()*1000)); threading.Thread(target=s.run,daemon=True).start()
+    def tell(s):
+        with s.news: s.news.notify_all()
+    def run(s):
+        a=time.time(); no=0
+        try:
+            pct(s.i,0)
+            for k in range(3):
+                try: no+=s.load(s.w.info(s.i)); break
+                except Exception as e:
+                    print('save',s.i,'try',k+1,':',str(e)[:120],flush=True)
+                    if k==2: raise
+                    time.sleep(.5)
+            os.replace(s.t,C+s.i+'.'+s.ext); print('song %s: %d kB in %.1f s, %d refused'%(s.i,s.n//1000,time.time()-a,no),flush=True)
+        except Exception as e:
+            s.error=str(e)[:200] or 'failed'
+            if os.path.exists(s.t): os.unlink(s.t)
+        finally: pct(s.i,None); JOBS.pop(s.i,None); s.end.set(); s.tell()
+    def load(s,e):
+        """The servers leave from several addresses, but YouTube's link counts only for the one that asked: after a refusal the next connection is tried"""
+        if s.n and e['ext']!=s.ext: raise OSError('other format')
+        s.ext=e['ext']; web=s.w.web; no=0; shown=-1
+        with open(s.t,'ab') as f:
+            while 1:
+                try: r=web.get(e['url'],headers=dict(e['headers'],Range='bytes=%d-%d'%(s.n,s.n+2097151)),timeout=(12,15),stream=True)
+                except requests.RequestException:
+                    no+=1
+                    if no>12: raise
+                    web=s.w.fresh(); continue
+                if r.status_code==416 and s.n: break
+                if r.status_code!=206:
+                    r.close(); no+=1
+                    if no>12: raise OSError('status %d'%r.status_code)
+                    web=s.w.fresh(); continue
+                s.full=int((r.headers.get('Content-Range') or '/0').rsplit('/',1)[1] or 0) or e['size']; n0=s.n
+                try:
+                    for b in r.iter_content(16384):
+                        f.write(b); f.flush(); s.n+=len(b); s.tell(); v=min(99,int(100*s.n/s.full)) if s.full else 0
+                        if v!=shown: shown=v; pct(s.i,v)
+                except requests.RequestException:
+                    no+=1
+                    if no>12: raise
+                    web=s.w.fresh(); continue
+                if s.n==n0 or s.full and s.n>=s.full: break
+        if s.n<100000 or s.full and s.n<s.full: raise OSError('only %d bytes'%s.n)
+        return no
+JOBS={}
+def job(w,i):
+    if not re.fullmatch(r'[\w-]{11}',i): raise ValueError('bad id')
+    with LOCK:
+        if i not in JOBS: JOBS[i]=Job(w,i)
+        return JOBS[i]
+LAST=['']      # the way used last
+class Play(http.server.BaseHTTPRequestHandler):
+    """http://127.0.0.1:7916/play?v=ID : the song for mpv, from the phone or while it arrives"""
+    protocol_version='HTTP/1.0'
+    def log_message(s,*a): pass
+    def do_GET(s):
+        i=(re.search(r'[?&]v=([\w-]{11})(?:&|$)',s.path) or [0,''])[1]; g=[p for p in glob.glob(C+i+'.*') if os.path.isfile(p)] if i else []
+        if not i: return s.send_error(404)
+        try:
+            j=None
+            if g: p=g[0]; full=os.path.getsize(p); f=open(p,'rb')
+            else:
+                j=job(way(LAST[0]),i); end=time.time()+60
+                while not j.n and not j.error and time.time()<end:
+                    with j.news: j.news.wait(.5)
+                if j.error or not j.n: return s.send_error(502)
+                full=j.full; p='x.'+j.ext
+                try: f=open(j.t,'rb')
+                except OSError: f=open(C+i+'.'+j.ext,'rb')
+            r=re.match(r'bytes=(\d+)-(\d*)',s.headers.get('Range') or ''); a=int(r[1]) if r else 0; b=min(int(r[2]) if r and r[2] else full-1,full-1)
+            if a>=full: s.send_response(416); s.send_header('Content-Range','bytes */%d'%full); s.end_headers(); return
+            s.send_response(206 if r else 200); s.send_header('Content-Type','audio/webm' if p.endswith('webm') else 'audio/mp4'); s.send_header('Accept-Ranges','bytes'); s.send_header('Content-Length',str(b-a+1))
+            if r: s.send_header('Content-Range','bytes %d-%d/%d'%(a,b,full))
+            s.end_headers(); f.seek(a)
+            with f:
+                while a<=b:
+                    if j and j.n<=a:
+                        if j.error: return
+                        with j.news: j.news.wait(.5)
+                        continue
+                    x=f.read(min(65536,b-a+1,(j.n if j else full)-a))
+                    if not x: return
+                    s.wfile.write(x); a+=len(x)
+        except OSError: pass
+def do(m):
+    if m['op']=='simple': return dict(texts=[simple(t) for t in m['texts']])
+    LAST[0]=m.get('way') or ''; w=way(LAST[0]); op=m['op']; i=m.get('id','')
+    if op=='way': return {}
+    if op=='search':
+        o=[]
+        for x in w.music().search(m['q'],filter=m.get('kind') or 'songs',limit=int(m.get('n') or 20)):
+            if x.get('videoId'): o.append(dict(video_id=x['videoId'],title=x.get('title') or '',artist='、'.join(a['name'] for a in x.get('artists') or [] if a.get('name')),duration_seconds=x.get('duration_seconds') or 0))
+        return dict(tracks=o)
+    if op=='radio':      # similar songs
+        o=[]
+        for x in w.music().get_watch_playlist(videoId=i,radio=True,limit=int(m.get('n') or 12)).get('tracks',[]):
+            if x.get('videoId') and x['videoId']!=i: o.append(dict(video_id=x['videoId'],title=x.get('title') or '',artist='、'.join(a['name'] for a in x.get('artists') or [] if a.get('name'))))
+        return dict(tracks=o[:int(m.get('n') or 12)])
+    if op=='url': return w.info(i)
+    if op=='save':
+        j=job(w,i); j.end.wait()
+        if j.error: raise OSError(j.error)
+        return dict(bytes=j.n)
+    if op=='warm':
+        # Warm only YTMusic's TLS/session state; avoid calling `w.info()` here because holding `w.lock` stalls user song lookups.
+        w.music().search('周杰伦',filter='songs',limit=1)
+        return {}
+    raise ValueError(op)
+def one(c):
+    t=time.time(); m={}
+    try:
+        c.settimeout(5); b=b''
+        while b'\n' not in b:
+            x=c.recv(65536)
+            if not x: return
+            b+=x
+        m=json.loads(b); c.settimeout(None)
+        try:
+            try: r=do(m)
+            except requests.RequestException:      # the open connection had died: at once again with a new one
+                if m.get('op') not in('search','radio'): raise
+                with LOCK: K.pop(m.get('way') or '',None)
+                r=do(m)
+        except Exception as e:
+            print(m.get('op'),m.get('q') or m.get('id'),'failed:',str(e)[:150],flush=True); r=dict(error=str(e)[:200])
+            if isinstance(e,(requests.RequestException,yt_dlp.utils.DownloadError)):      # old connections may be dead: start with new ones
+                with LOCK: K.pop(m.get('way') or '',None)
+        else:
+            if m['op'] in('url','save','warm'): way(m.get('way') or '').used=time.time()
+            print('%s %s in %.1f s'%(m['op'],m.get('q') or m.get('id') or '',time.time()-t),flush=True)
+        c.sendall((json.dumps(r,ensure_ascii=False)+'\n').encode())
+    except (OSError,ValueError) as e: print('request:',repr(e)[:150],flush=True)
+    finally: c.close()
+if os.path.exists(S): os.unlink(S)
+for p in glob.glob(C+'.tmp/*'): os.path.isfile(p) and os.unlink(p)
+h=http.server.ThreadingHTTPServer(('127.0.0.1',int(os.environ.get('PLAY_PORT',7916))),Play); h.daemon_threads=True; threading.Thread(target=h.serve_forever,daemon=True).start()
+k=socket.socket(socket.AF_UNIX); k.bind(S); os.chmod(S,0o600); k.listen(8); print('ready',flush=True)
+while 1: c,_=k.accept(); threading.Thread(target=one,args=(c,),daemon=True).start()

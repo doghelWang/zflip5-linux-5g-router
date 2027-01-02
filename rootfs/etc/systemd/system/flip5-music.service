@@ -1,0 +1,15 @@
+[Unit]
+Wants=flip5-music-finder.service
+After=flip5-music-finder.service
+Description=Music from YouTube (ytm and mpv), only while it plays
+After=flip5-sound.service flip5-assistant-proxy.service
+[Service]
+User=flip5  # set to your unprivileged audio user
+SupplementaryGroups=audio
+RuntimeDirectory=flip5-music
+RuntimeDirectoryMode=0755
+ExecStart=/usr/local/sbin/flip5-music run
+KillMode=control-group
+TimeoutStopSec=4
+Nice=-2
+MemoryMax=900M
