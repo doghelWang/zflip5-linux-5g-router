@@ -62,7 +62,7 @@ fn pictures(dir: String, k: f32, rx: mpsc::Receiver<Vec<String>>, tx: mpsc::Send
         let Ok(b) = std::fs::read(file(q)) else { return false }; let Some(p) = small(&b, w, h, if s == 2 || s == 4 { 0. } else { 24. }) else { let _ = std::fs::remove_file(file(q)); return false }; let _ = tx.send((q.into(), Some((w, h, p)))); true };
     while let Ok(mut ids) = rx.recv() {
         while let Ok(q) = rx.try_recv() { ids.extend(q) }
-        let left: Vec<String> = ids.into_iter().filter(|i| !done(i)).collect();
+        let miss = std::sync::Mutex::new(HashSet::new()); crate::par::many(&ids, |i| if !done(i) { miss.lock().unwrap().insert(i.clone()); }); let miss = miss.into_inner().unwrap(); let left: Vec<String> = ids.into_iter().filter(|i| miss.contains(i)).collect();
         for c in left.chunks(8) {
             let way = std::fs::read_to_string(format!("{dir}/way")).unwrap_or_default();
             let get = |v: &[(String, String)]| { if v.is_empty() { return } let mut a = Command::new("curl"); a.args(["-4", "-s", "-f", "-Z", "--parallel-max", "8", "-m", "20"]); if !way.is_empty() { a.args(["-x", &way]); } for (f, u) in v { a.args(["-o", f, u]); } let _ = a.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status(); };
@@ -70,13 +70,13 @@ fn pictures(dir: String, k: f32, rx: mpsc::Receiver<Vec<String>>, tx: mpsc::Send
             get(&c.iter().map(|q| (file(q), url(q, q.starts_with(['2', '4'])))).collect::<Vec<_>>());
             // not every film has the large picture
             get(&c.iter().filter(|q| q.starts_with(['2', '4']) && !std::path::Path::new(&file(q)).exists()).map(|q| (file(q), url(q, false))).collect::<Vec<_>>());
-            for i in c { if !done(i) { let _ = tx.send((i.clone(), None)); } }
+            crate::par::many(c, |i| if !done(i) { let _ = tx.send((i.clone(), None)); });
         }
     }
 }
 /// jpeg to the size that is needed (every point is the mean of what lies under it), with round corners
 fn small(b: &[u8], w: usize, h: usize, r: f32) -> Option<Vec<u32>> {
-    let mut d = jpeg_decoder::Decoder::new(b); let p = d.decode().ok()?; let i = d.info()?; if i.pixel_format != jpeg_decoder::PixelFormat::RGB24 { return None }
+    let mut d = jpeg_decoder::Decoder::new(b); let p = d.decode().ok()?; let i = d.info()?; if i.pixel_format != jpeg_decoder::PixelFormat::RGB24 || i.width < 2 || i.height < 2 { return None }
     let (sw, sh) = (i.width as f32, i.height as f32); let (mut kx, ky) = (sw / w as f32, sh / h as f32); let mut left = 0.; if h == BIG { kx = ky; left = (sw - w as f32 * kx).max(0.) / 2. } let n = if kx > 1.3 { 2 } else { 1 }; let l = i.width as usize; let mut o = vec![0u32; w * h];
     for y in 0..h { for x in 0..w {
         let mut c = [0f32; 3]; for j in 0..n { for q in 0..n { let (fx, fy) = (((x as f32 + (q as f32 + 0.5) / n as f32) * kx - 0.5 + left).clamp(0., sw - 1.01), ((y as f32 + (j as f32 + 0.5) / n as f32) * ky - 0.5).clamp(0., sh - 1.01)); let (x0, y0) = (fx as usize, fy as usize); let (u, v) = (fx - x0 as f32, fy - y0 as f32); for (z, c) in c.iter_mut().enumerate() { let g = |x: usize, y: usize| p[(y * l + x) * 3 + z] as f32; *c += (g(x0, y0) * (1. - u) + g(x0 + 1, y0) * u) * (1. - v) + (g(x0, y0 + 1) * (1. - u) + g(x0 + 1, y0 + 1) * u) * v; } } }
@@ -96,8 +96,8 @@ const TOPICS: [&str; 8] = ["Music", "Learn English", "Movies", "News", "Technolo
 fn proposals(way: &str, q: &str) -> Vec<String> { let mut c = Command::new("curl"); c.args(["-4", "-s", "-m", "14"]); if !way.is_empty() { c.args(["-x", way]); } let u = format!("https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&oe=utf-8&q={}", enc(q)); c.arg(u).stdin(Stdio::null()).stderr(Stdio::null()).output().ok().and_then(|o| serde_json::from_slice::<J>(&o.stdout).ok()).map(|j| j[1].as_array().into_iter().flatten().filter_map(|q| q.as_str().map(String::from)).take(4).collect()).unwrap_or_default() }
 type Ask = (String, usize, Item, Option<Pic>);
 /// the helper that paints cards
-fn painter(k: f32, rx: mpsc::Receiver<Ask>, tx: mpsc::Sender<(String, bool, Pic)>) {
-    crate::par::fast_cores(true); let mut g = Gfx::new(); g.ff = "Manrope"; g.k = k; while let Ok((key, s, i, pic)) = rx.recv() {
+fn painter(k: f32, rx: std::sync::Arc<std::sync::Mutex<mpsc::Receiver<Ask>>>, tx: mpsc::Sender<(String, bool, Pic)>) {
+    crate::par::fast_cores(false); let mut g = Gfx::new(); g.ff = "Manrope"; g.k = k; let next = || rx.lock().unwrap().recv(); while let Ok((key, s, i, pic)) = next() {
         let g = &mut g; let z = SIZE[s]; g.clear(); g.rr(0., 0., z.0, z.1, 24. / k, hex(PLATE)); let sub = if i.ad { "Sponsored".into() } else if s != 3 && !i.m.is_empty() && !i.ch.is_empty() { format!("{}, {}", i.ch, i.m.split("  ·  ").next().unwrap_or("")) } else { i.ch.clone() };
         if s == 1 { let h = g.para(&i.t, 322., 0., 376., 27., 700, None, 3, A::L).1; let y = (169. - h - 38.) / 2.; g.para(&i.t, 322., y, 376., 27., 700, Some(WHITE), 3, A::L); g.text(&sub, 322., y + h + 29., 22., 500, WHITE.a(0.62), A::L, 376.); }
         else { let t = if s == 0 { 27. } else { 21. }; let (_, h) = g.para(&i.t, 4., z.1 + 10., z.0 - 8., t, 700, Some(WHITE), 2, A::L); if s != 3 { g.text(&sub, 4., z.1 + 10. + h + 25., 22., 500, WHITE.a(0.62), A::L, z.0 - 8.); } }
@@ -109,7 +109,7 @@ fn painter(k: f32, rx: mpsc::Receiver<Ask>, tx: mpsc::Sender<(String, bool, Pic)
 }
 impl App {
     pub fn new(dir: &str, k: f32) -> App {
-        let (tx, r) = mpsc::channel(); let (t, rx) = mpsc::channel(); let d = dir.to_string(); std::thread::spawn(move || { crate::par::fast_cores(false); pictures(d, k, r, t) }); let (ctx, cr) = mpsc::channel(); let (ct, crx) = mpsc::channel(); std::thread::spawn(move || painter(k, cr, ct)); let now = Instant::now();
+        let (tx, r) = mpsc::channel(); let (t, rx) = mpsc::channel(); let d = dir.to_string(); std::thread::spawn(move || { crate::par::fast_cores(false); pictures(d, k, r, t) }); let (ctx, cr) = mpsc::channel(); let (ct, crx) = mpsc::channel(); let cr = std::sync::Arc::new(std::sync::Mutex::new(cr)); for _ in 0..3 { let (r, t) = (cr.clone(), ct.clone()); std::thread::spawn(move || painter(k, r, t)); } drop(ct); let now = Instant::now();
         let past = js(&format!("{dir}/searches.json")).as_array().map(|a| a.iter().filter_map(|q| q.as_str().map(String::from)).collect()).unwrap_or_default();
         let lists = js(&format!("{dir}/shelves.json")).as_array().into_iter().flatten().enumerate().map(|(i, l)| (i, items(l))).filter(|l| !l.1.is_empty()).collect();
         App { scr: View::Home, up: View::Home, src: 1, now: 1, lists, fresh: HashSet::new(), queue: vec![], sent: now, u: String::new(), y: HashMap::new(), v: 0., sx: HashMap::new(), sv: (0, 0.), hero: 0., hx: 0., id: String::new(), title: String::new(), ch: String::new(), info: String::new(), er: String::new(), play: false, wait: false, ad: false, live: false, end: false, t: 0., d: 0., cur: false, drag: None, full: false, ctl: None, rate: 1., slow: false, len: 0., raw: false, seeked: None, full_at: None, veil: None, calm: None, gap: None, glide: false, warm: false, sec: 0, film: false, e: 0., et: 0., from: [0.; 4], dr: 0., drt: 0., what: Draw::None, pulled: false,
