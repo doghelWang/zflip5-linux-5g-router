@@ -2900,7 +2900,8 @@ def run():
             k=int(time.time()//60)%8; dx,dy=[(0,0),(4,0),(8,0),(8,4),(8,8),(4,8),(0,8),(0,4)][k]; v=('cam',Q['s'],Q['file']) if Q['view'] else ('power',PW['ask'],PW['go'],k) if PW['view'] else ('tv',k) if TVW['view'] else ('ag',len(UX['bad']),k) if AG['view'] else (*wx_key(),k) if WX['view'] else ('guard',repr(guard()),guard_on(),wj('people_only',False),int(time.time()) if guard().get('state')=='wait' else 0,k) if HG['view'] else ('answer',ai_now(),vj_('answer_after',20),k) if AW['view'] else ('ring',ring_now(),mus(),so_now(),k) if RG['view'] else (*bakey(),k) if BA['view'] else ('sound',so_now(),k) if SO['view'] else ('music',*mus_key(),k) if MW['view'] else (*ph_key(),k) if PH['view'] else ('qr',s['proxy'],len(QR['m']),k) if QR['view'] else ('wifi',wifi_key(),k) if WF['view'] else ('details',repr(rows(s)),DW['p'],k) if DW['view'] else (repr(s),busy,k,AP['p'],guard_on(),waking(),answering(),vj_('answer_after',20),wx().get('unread'),time.strftime('%H:%M'),mb_key(),so_now(),os.path.exists('/run/flip5-wake'),phone().get('unread'),bool((phone().get('call') or {}).get('state'))) if not V['view'] else (V['s'],V['text'],V['level'],V['ask'],V['note'],V['pos'],newable(V),waking(),k)
             v=(*v,VO['l'] if now<VO['until'] else '')
             NU.update(s=s,busy=busy,bri=bri_hi)
-            if ux_step(now,fd): shown=None; boot[0]=0.
+            if boot[0] and now-t0<1.4 and not in_call(): pass      # the logo stays about 2 s, with the time the home window needs
+            elif ux_step(now,fd): shown=None; boot[0]=0.
             elif now<boot[0] and not any_view() and not in_call(): pass      # "Starting…" stays
             elif vid_step(): shown=None; act=now
             elif Q['view'] and Q['s'] in('live','saving','writing'): shown=v          # the live picture draws itself; afterwards its last image stays
