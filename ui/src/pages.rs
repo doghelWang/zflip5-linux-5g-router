@@ -57,7 +57,8 @@ pub const DOCK: [&str; 4] = ["Call", "SMS", "YouTube", "Music"];
 pub const WAVE: [&str; 6] = ["Call", "SMS", "YouTube", "Music", "WeChat", "Camera"];
 pub fn grid(d: &J) -> Vec<Vec<String>> {
     let have: Vec<&str> = d["apps"].as_array().map(|a| a.iter().filter_map(|q| q.as_str()).collect()).unwrap_or_default();
-    ["WeChat", "Assistant", "English", "TV", "YouTube", "Music", "Camera", "Antigravity", "Wi-Fi", "Hotspot", "Battery", "Settings", "Earphones", "Sound", "Ringtone", "Guard", "Answering", "Power"].iter().filter(|n| matches!(**n, "Wi-Fi" | "Hotspot" | "Settings" | "Battery") || have.contains(n)).map(|n| n.to_string()).collect::<Vec<_>>().chunks(12).map(|c| c.to_vec()).collect()
+// only things that one opens and uses; what one sets is in Settings
+    ["Call", "SMS", "WeChat", "Assistant", "TV", "YouTube", "Music", "English", "Camera", "Guard", "Antigravity", "Settings"].iter().filter(|n| **n == "Settings" || have.contains(n)).map(|n| n.to_string()).collect::<Vec<_>>().chunks(12).map(|c| c.to_vec()).collect()
 }
 /// the quiet line at the top of Home: the day, and what the phone is doing
 fn quiet(g: &mut Gfx, l: &Look, day: bool) {
@@ -112,23 +113,23 @@ pub fn head(g: &mut Gfx, l: &Look, t: &str) -> Vec<Hit> {
     bar(g, l, t, WHITE); vec![Hit { x: 0., y: 0., w: 300., h: 76., id: "back".into() }]
 }
 pub fn title(p: Page) -> &'static str { match p { Page::Settings => "Settings", Page::Battery => "Battery", Page::Hotspot => "Hotspot", Page::Win => "" } }
-enum K { Go, Sw(bool), Info(String) }
+enum K { Go, Sw(bool), Info(String), Head }
 fn list(g: &mut Gfx, l: &Look, r: Vec<(&str, u32, String, String, K, String, String)>) -> (Pixmap, Vec<Hit>) {
-    let n = r.len() as f32; let tall = ((TOP + 6. + n * 106. + 24.) * g.k + g.oy).max(H as f32) as u32; let old = g.blank(W, tall); g.p.fill(Color::from_rgba8(DARK.0, DARK.1, DARK.2, 255)); let mut v = vec![];
-    for (i, (ic, c, t, s, k, go, sw)) in r.into_iter().enumerate() { let y = TOP + 6. + i as f32 * 106.; let q = l.at(&go); g.rr(20., y, 708., 98., 30., if q > 0. { C(28 + (20. * q) as u8, 31 + (20. * q) as u8, 43 + (24. * q) as u8, 1.) } else { hex(CARD) }); g.rr(36., y + 15., 68., 68., 24., hex(c)); g.icon(ic, 70., y + 49., 40., WHITE);
-        let m = if matches!(k, K::Sw(_)) { 440. } else if let K::Info(_) = k { 330. } else { 540. }; g.text(&t, 124., if s.is_empty() { y + 59. } else { y + 45. }, 29., 600, WHITE, A::L, m); if !s.is_empty() { g.text(&s, 124., y + 77., 23., 500, WHITE.a(0.66), A::L, m); }
-        match k { K::Go => g.icon(GO, 698., y + 49., 32., WHITE.a(0.45)), K::Info(x) => { g.text(&x, 706., y + 59., 26., 500, WHITE.a(0.75), A::R, 240.); } K::Sw(on) => { let p = l.at(&sw); g.rr(604., y + 21., 104., 56., 28., if on { hex(BLUEL) } else { WHITE.a(0.18) }); let r = 21. + 3. * p; let x = if on { 679. } else { 633. }; g.rr(x - r, y + 49. - r, 2. * r, 2. * r, r, if on { hex(INK) } else { WHITE.a(0.85) }); v.push(Hit { x: 584., y, w: 144., h: 98., id: sw }); } }
+    let heads = r.iter().filter(|q| matches!(q.4, K::Head)).count() as f32; let n = r.len() as f32 - heads; let tall = ((TOP + 6. + n * 106. + heads * 64. + 30.) * g.k + g.oy).max(H as f32) as u32; let old = g.blank(W, tall); g.p.fill(Color::from_rgba8(DARK.0, DARK.1, DARK.2, 255)); let mut v = vec![];
+    let mut next = TOP + 6.; for (ic, _, t, s, k, go, sw) in r.into_iter() { if matches!(k, K::Head) { g.text(&t, 36., next + 46., 27., 700, hex(SUNNY), A::L, 600.); next += 64.; continue } let y = next; next += 106.; let q = l.at(&go); g.rr(20., y, 708., 98., 36., hex(if q > 0. { 0x3a3a3c } else { CARD })); g.icon(ic, 70., y + 49., 44., WHITE);
+        let m = if matches!(k, K::Sw(_)) { 440. } else if let K::Info(_) = k { 330. } else { 540. }; g.text(&t, 124., if s.is_empty() { y + 59. } else { y + 45. }, 31., 700, WHITE, A::L, m); if !s.is_empty() { g.text(&s, 124., y + 78., 24., 500, WHITE.a(0.66), A::L, m); }
+        match k { K::Go => g.icon(GO, 698., y + 49., 32., WHITE.a(0.45)), K::Head => {} K::Info(x) => { g.text(&x, 706., y + 59., 26., 500, WHITE.a(0.75), A::R, 240.); } K::Sw(on) => { let p = l.at(&sw); g.rr(604., y + 21., 104., 56., 28., if on { hex(BLUEL) } else { WHITE.a(0.18) }); let r = 21. + 3. * p; let x = if on { 679. } else { 633. }; g.rr(x - r, y + 49. - r, 2. * r, 2. * r, r, if on { hex(INK) } else { WHITE.a(0.85) }); v.push(Hit { x: 584., y, w: 144., h: 98., id: sw }); } }
         if !go.is_empty() { v.push(Hit { x: 20., y, w: 708., h: 98., id: go }); } }
     (std::mem::replace(&mut g.p, old), v)
 }
 pub fn body(g: &mut Gfx, l: &Look, p: Page) -> (Pixmap, Vec<Hit>) {
-    let s = |q: &str| q.to_string();
+    let s = |q: &str| q.to_string(); let h = |q: &str| ("", 0u32, q.to_string(), String::new(), K::Head, String::new(), String::new());
     match p {
         Page::Settings => { let e = l.s("bt"); list(g, l, vec![
-            (WIFI, 0x2f7bea, s("Wi-Fi"), l.wifi(), K::Sw(l.d["wifi"][0] == true), s("app|Wi-Fi"), s("sw|Wi-Fi")), (SHARE, 0x4463dd, s("Hotspot"), l.hot(), K::Sw(l.proxy_on()), s("app|Hotspot"), s("sw|Hotspot")), (HEAD, 0x1494a8, s("Earphones"), s(if e.is_empty() { "Not connected" } else { e }), K::Go, s("app|Earphones"), s("")),
-            (l.snd().0, 0xe0901f, s("Sound"), s(l.snd().1), K::Go, s("app|Sound"), s("")), (NOTE, 0xd86a2c, s("Ringtone"), s("for calls"), K::Go, s("app|Ringtone"), s("")), (BATT, 0x1f9d6c, s("Battery"), format!("{:.0} %, charges to {:.0} %", l.n("bat"), l.n("lim")), K::Go, s("app|Battery"), s("")),
-            (CALL, 0x5b5be0, s("Answering"), s("the assistant takes calls"), K::Sw(l.b("ans")), s("app|Answering"), s("sw|ans")), (MIC, 0x7a55d8, s("“Hello”"), s("wake the assistant by voice"), K::Sw(l.b("hello")), s("sw|hello"), s("sw|hello")), (SHIELD, 0xd8553d, s("Guard"), s("watches the home"), K::Sw(l.b("guard")), s("app|Guard"), s("sw|guard")),
-            (POWER, 0xc23a50, s("Power"), s("off, restart"), K::Go, s("app|Power"), s("")), (INFO, 0x5a6480, s("Temperature"), s(""), K::Info(format!("{:.0} °C", l.n("temp"))), s(""), s("")), (INFO, 0x5a6480, s("Processor"), s(""), K::Info(format!("{:.0} % busy", l.n("cpu"))), s(""), s(""))]) }
+            h("Connections"), (WIFI, 0, s("Wi-Fi"), l.wifi(), K::Sw(l.d["wifi"][0] == true), s("app|Wi-Fi"), s("sw|Wi-Fi")), (SHARE, 0, s("Hotspot"), l.hot(), K::Sw(l.proxy_on()), s("app|Hotspot"), s("sw|Hotspot")), (HEAD, 0, s("Earphones"), s(if e.is_empty() { "Not connected" } else { e }), K::Go, s("app|Earphones"), s("")),
+            h("Sound"), (l.snd().0, 0, s("Sound"), s(l.snd().1), K::Go, s("app|Sound"), s("")), (NOTE, 0, s("Ringtone"), s("for calls"), K::Go, s("app|Ringtone"), s("")),
+            h("Assistant"), (CALL, 0, s("Answering"), s("the assistant takes calls"), K::Sw(l.b("ans")), s("app|Answering"), s("sw|ans")), (MIC, 0, s("“Hello”"), s("wake the assistant by voice"), K::Sw(l.b("hello")), s("sw|hello"), s("sw|hello")),
+            h("This phone"), (BATT, 0, s("Battery"), format!("{:.0}%, charges to {:.0}%", l.n("bat"), l.n("lim")), K::Go, s("app|Battery"), s("")), (INFO, 0, s("Temperature"), s(""), K::Info(format!("{:.0} °C", l.n("temp"))), s(""), s("")), (INFO, 0, s("Processor"), s(""), K::Info(format!("{:.0}% busy", l.n("cpu"))), s(""), s("")), (POWER, 0, s("Power"), s("switch off, restart"), K::Go, s("app|Power"), s(""))]) }
         Page::Hotspot => { let mut r = vec![(SHARE, 0x4463dd, s(if l.s("hn").is_empty() { "Hotspot" } else { l.s("hn") }), l.hot(), K::Sw(l.proxy_on()), s("sw|Hotspot"), s("sw|Hotspot")), (QR, 0x2f7bea, s("Code for guests"), s("scan it to join"), K::Go, s("open|Code"), s("")), (INFO, 0x1494a8, s("Data and devices"), s("today, this month, address"), K::Go, s("open|Devices"), s(""))];
             for d in l.d["cl"].as_array().into_iter().flatten() { r.push((WIFI, 0x5a6480, s(d.as_str().unwrap_or("Device")), s("connected"), K::Info(s("")), s(""), s(""))); } list(g, l, r) }
         Page::Battery => battery(g, l), Page::Win => unreachable!(),
@@ -157,3 +158,6 @@ pub fn wave(g: &mut Gfx, x: f32, a: f32, names: &[&str], sel: Option<usize>) { g
 /// a notice below the app
 pub fn strip(g: &mut Gfx, i: &str, c: u32, t: &str, s: &str) { g.clear(); g.disc(66., 673., 25., hex(c)); g.icon(i, 66., 673., 30., WHITE); let w = g.text(t, 106., 682., 25., 700, WHITE, A::L, 210.); g.text(s, 106. + w / g.k + 16., 682., 24., 500, WHITE.a(0.78), A::L, 580. - w / g.k); }
 pub fn label(n: &str) -> &str { if n == "SMS" { "Messages" } else { n } }
+
+/// the battery for the apps that run on their own
+pub fn charge() -> String { std::fs::read_to_string("/sys/class/power_supply/max170xx_battery/capacity").map(|s| format!("{}%", s.trim())).unwrap_or_default() }
