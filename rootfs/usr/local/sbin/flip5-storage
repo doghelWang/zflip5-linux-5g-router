@@ -1,0 +1,13 @@
+#!/bin/bash
+# flip5-storage start | stop | status : faster storage (b5q_icefast raises the clock of the inline crypto engine).
+# If the phone did not survive the first 3 minutes with it, the next start leaves it out. Try again: rm /var/lib/flip5/storage.trying, then start
+T=/var/lib/flip5/storage.trying; M=b5q_icefast; on() { grep -q "^$M " /proc/modules; }
+case "$1" in
+start) on && exit 0
+  [ -e $T ] && { echo "the last start with fast storage did not end well: left out"; exit 0; }
+  touch $T; sync; sleep 1; modprobe $M || { rm -f $T; echo "not loaded"; exit 1; }
+  for _ in $(seq 18); do sleep 10; dmesg | tail -200 | grep -qE "I/O error|ufshcd.*(reset|abort|error)|EXT4-fs error" && { rmmod $M; echo "storage errors: switched back"; exit 1; }; done
+  rm -f $T; sync; echo "fast storage is fine" ;;
+stop) rm -f $T ;;
+status) on && echo "fast: $(cat /sys/kernel/debug/clk/gcc_ufs_phy_ice_core_clk/clk_rate) Hz" || echo "normal speed"; [ -e $T ] && echo "still being tried" ;;
+esac

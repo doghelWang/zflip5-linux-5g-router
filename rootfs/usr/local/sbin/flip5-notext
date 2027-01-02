@@ -1,0 +1,4 @@
+#!/bin/sh
+# empties the Linux console, it stays connected (it switches the cover screen on at the start)
+dmesg -n 1
+printf '\033[2J\033[3J\033[H\033[?25l' > /dev/tty0

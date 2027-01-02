@@ -432,12 +432,12 @@ fn guard(p: &mut P, w: &J) { let on = b(w, "on"); let c = hex(if on { SUNNY } el
 // ---- answering: AI call answering toggle and ring-delay selector (5 / 10 / 20 s)
 // ---- answering: who takes the calls that nobody answers
 fn answer(p: &mut P, w: &J) {
-    let ai = w["ai"].as_i64().unwrap_or(-1); let on = ai > 0; let a = if on { 1. } else { 0.35 };
-    for (i, (t, u, c)) in [("No AI", "only rings", CALL), ("Hydrogen", "answers faster", SPARK), ("Neon", "slower, fuller", SPARK)].iter().enumerate() {
-        let x = 24. + i as f32 * 237.; let me = ai == i as i64; let id = format!("pick|ai|{i}"); p.g.rr(x, 126., 226., 212., 44., if me { hex(SUNNY) } else { hex(PLATE) }); if p.l.at(&id) > 0. { p.g.rr(x, 126., 226., 212., 44., WHITE.a(0.15 * p.l.at(&id))) }
-        let f = if me { hex(NIGHT) } else { WHITE }; p.g.icon(*c, x + 113., 184., 58., f); p.g.text(t, x + 113., 266., 36., 700, f, A::M, 206.); p.g.text(u, x + 113., 304., 25., 500, f.a(0.75), A::M, 206.); p.hit(x, 122., 226., 220., &id)
+    let ai = w["ai"].as_i64().unwrap_or(-1); let on = ai >= 0; p.switch(612., 58., b(w, "on"), hex(SUNNY), "tap|AS"); let a = if on { 1. } else { 0.35 };
+    for (i, (t, u, c)) in [("No AI", "simple, private", SHIELD), ("Hydrogen", "answers faster", SPARK), ("Neon", "slower, fuller", SPARK)].iter().enumerate() {
+        let x = 24. + i as f32 * 237.; let me = ai == i as i64; let id = format!("pick|ai|{i}"); p.g.rr(x, 138., 226., 204., 44., if me { hex(SUNNY) } else { hex(PLATE) }); if p.l.at(&id) > 0. { p.g.rr(x, 138., 226., 204., 44., WHITE.a(0.15 * p.l.at(&id))) }
+        let f = if me { hex(NIGHT) } else { WHITE }; p.g.icon(*c, x + 113., 192., 54., f); p.g.text(t, x + 113., 268., 36., 700, f, A::M, 206.); p.g.text(u, x + 113., 306., 25., 500, f.a(0.75), A::M, 206.); p.hit(x, 134., 226., 212., &id)
     }
-    p.g.para(s(w, "line"), 40., 358., 668., 26., 500, Some(WHITE.a(0.8)), 3, A::L); p.t("Answers after", 40., 504., 27., 600, 0.9 * a, A::L, 400.); p.g.rr(24., 522., 700., 92., 46., WHITE.a(0.10));
+    p.g.para(s(w, "line"), 40., 364., 668., 26., 500, Some(WHITE.a(0.8)), 3, A::L); p.t("Answers after", 40., 504., 27., 600, 0.9 * a, A::L, 400.); p.g.rr(24., 522., 700., 92., 46., WHITE.a(0.10));
     for (i, v) in [5, 10, 20].iter().enumerate() { let v = *v; let id = format!("pick|wait|{i}"); let me = on && n(w, "after") as i32 == v; let x = 24. + i as f32 * 233.3; if me { p.g.rr(x + 6., 528., 221., 80., 40., hex(SUNNY)) } let f = if me { hex(NIGHT) } else { WHITE.a(a) }; p.g.text(&format!("{v} seconds"), x + 116., 578., 29., 650, f, A::M, 210.); if on { p.hit(x, 522., 233., 92., &id) } }
 }
 fn power(p: &mut P, w: &J) { let (ask, go) = (s(w, "ask"), s(w, "go")); let r = if go.is_empty() { ask } else { go } == "reboot"; if !go.is_empty() { p.g.icon(if r { REDO } else { POWER }, 374., 240., 120., WHITE.a(0.9)); p.t(if r { "Restarting…" } else { "Switching off…" }, 374., 380., 46., 650, 1., A::M, 600.); p.t(if r { "ready again in about a minute" } else { "to start: hold the power button" }, 374., 428., 28., 500, 0.7, A::M, 600.); return }

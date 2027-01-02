@@ -1,0 +1,9 @@
+[Unit]
+Description=No Linux text on the screens while starting
+DefaultDependencies=no
+Before=sysinit.target
+[Service]
+Type=oneshot
+ExecStart=-/usr/local/sbin/flip5-notext
+[Install]
+WantedBy=sysinit.target

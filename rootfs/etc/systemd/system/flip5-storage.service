@@ -1,0 +1,10 @@
+[Unit]
+Description=Faster storage, left out after a bad start
+After=local-fs.target flip5-phone.service
+[Service]
+Type=simple
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/flip5-storage start
+ExecStop=/usr/local/sbin/flip5-storage stop
+[Install]
+WantedBy=multi-user.target
