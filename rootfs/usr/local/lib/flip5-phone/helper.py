@@ -226,13 +226,16 @@ def kind(words):
     if sum(x in t for x in SCAM)>=1: return 'scam'
     return 'ad' if f(AD)>=2 and f(AD)>f(OK) else 'normal'
 SAID={}
+WAIT=dict(zh='不好意思，稍等一下啊，我在听的。',en='Sorry, one moment, I am still here.')
+THINK=dict(zh=['嗯，','嗯，我想想啊。','这个嘛，','哦，这样啊。'],en=['Hmm, let me see.','Well,'])      # a short sound while the model still thinks
 def say(t):
     if t not in SAID: SAID[t]=ask(dict(op='say',text=t))[1]
     return SAID[t]
 def ready():
     """makes the greeting while it still rings and pre-boots CallAgy in the host netns; False = the speech program is not there"""
     if use_agy(): threading.Thread(target=_preboot,daemon=True).start()
-    try: return bool(say(ZH['hig' if use_agy() else 'hi']))
+    try:
+        ok=bool(say(ZH['hig' if use_agy() else 'hi'])); use_agy() and threading.Thread(target=lambda:[say(t) for t in [*THINK['zh'],WAIT['zh']]],daemon=True).start(); return ok
     except (OSError,ValueError): return False
 class Helper:
     """takes the place of microphone and speaker"""
@@ -267,8 +270,17 @@ class Helper:
                     if pcm and s.on:
                         with s.lock: s.b+=pcm
             finally: done_ev.set()
-        threading.Thread(target=synth,daemon=True).start()
-        rep,hang=s.agy.ask_stream(w,lambda seg:tq.put(seg),timeout=40.)
+        threading.Thread(target=synth,daemon=True).start(); got=threading.Event(); T=THINK['zh' if re.search('[\u4e00-\u9fff]',w) else 'en']
+        def think():
+            for t,x in((2.,T[len(s.words)%len(T)]),(6.,WAIT['zh' if T is THINK['zh'] else 'en'])):
+                if got.wait(t): return
+                try: pcm=say(x)
+                except (OSError,ValueError): return
+                if s.on and not got.is_set():
+                    with s.lock: s.b+=pcm
+        threading.Thread(target=think,daemon=True).start()
+        try: rep,hang=s.agy.ask_stream(w,lambda seg:(got.set(),tq.put(seg)),timeout=40.)
+        finally: got.set()
         tq.put(None); done_ev.wait(timeout=40.)
         while s.on and s.b: time.sleep(.04)
         return rep,hang
