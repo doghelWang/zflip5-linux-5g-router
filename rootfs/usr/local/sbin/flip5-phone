@@ -1,0 +1,505 @@
+#!/usr/bin/python3 -Wignore
+"""flip5-phone : calls and SMS for the outer screen (flip5-phone.service).
+  flip5-phone            state and messages
+  flip5-phone send NUMBER TEXT...
+  flip5-phone dial NUMBER | hangup | answer | key K
+  flip5-phone run        the program itself
+Calls and SMS go through the operator's voice service (IMS: imsnet, imssip, imscall in /usr/local/lib/flip5-phone), older ways of SMS through ModemManager. A copy of every message is kept in /var/lib/flip5/sms.json (root only). Messages in the modem or on the SIM are only read, never deleted.
+Neither numbers nor words are written to the log. State for the screen /run/flip5-phone.json, orders /run/flip5-phone.sock. FLIP5_PHONE_DRY=1: tests, nothing goes to the modem."""
+import audioop,json,os,queue,re,socket,subprocess,sys,threading,time,uuid,wave,zlib
+sys.path.insert(0,'/usr/local/lib/flip5-phone')
+B=os.environ.get('FLIP5_PHONE_DIR',''); J=(B or '/run')+'/flip5-phone.json'; S=(B or '/run')+'/flip5-phone.sock'; F=(B or '/var/lib/flip5')+'/sms.json'; DRY=bool(os.environ.get('FLIP5_PHONE_DRY')); KEEP=300
+MM='org.freedesktop.ModemManager1'; MS=MM+'.Modem.Messaging'; SM=MM+'.Sms'; NOCALL='No connection to the voice service right now. For 110 or 120 use another phone.'; CALLING='/run/flip5-call'
+def log(*a): print(*a,flush=True)
+def put(p,o,mode):
+    with open(p+'.new','w') as f: os.fchmod(f.fileno(),mode); json.dump(o,f,ensure_ascii=False)
+    os.replace(p+'.new',p)
+def ask(**m):
+    with socket.socket(socket.AF_UNIX) as k: k.settimeout(5); k.connect(S); k.sendall(json.dumps(m).encode()+b'\n')
+def clean(n):
+    n=re.sub(r'[\s()-]','',str(n)); return n if re.fullmatch(r'\+?[0-9*#]{3,24}',n) else ''
+def when(t):
+    """2026-12-27T16:01:05+08 -> seconds"""
+    import datetime
+    try: return datetime.datetime.fromisoformat(re.sub(r'([+-]\d\d)$',r'\1:00',t)).timestamp()
+    except ValueError: return time.time()
+def poke():
+    """tells the outer screen that something about the call has changed"""
+    def go():
+        time.sleep(.15)      # the state file comes first
+        try: f=os.open('/run/flip5-cover.call',os.O_WRONLY|os.O_NONBLOCK); os.write(f,b'x'); os.close(f)
+        except OSError: pass
+    threading.Thread(target=go,daemon=True).start()
+class Sound:
+    """the sound of a call: headphones in both directions, or the phone's speaker and microphone"""
+    def __init__(s,ear): s.i=queue.Queue(); s.o=queue.Queue(); s.on=True; s.ear=ear; s.st1=s.st2=None; s.rest=b''; s.ref=queue.Queue(); s.can=None; s.P=[]; s.lv=[0,0]; threading.Thread(target=s.run,daemon=True).start()
+    @staticmethod
+    def headset():
+        try: return json.load(open('/run/flip5-headset')).get('ready',False)
+        except Exception: return False
+    def run(s):
+        time.sleep(.3)      # music and wake words let go of microphone and speaker
+        if s.ear and s.headset():
+            k=socket.socket(socket.AF_UNIX); s.P=[k]
+            try: k.connect('/run/flip5-headset.sock'); k.sendall(b'call\n')
+            except OSError: s.ear=False; return s.run()
+            threading.Thread(target=s.pump,args=(lambda:k.recv(4096),),daemon=True).start()
+            while s.on:
+                try: k.sendall(s.o.get(timeout=.5))
+                except queue.Empty: pass
+                except OSError: break
+            k.close(); return
+        try: v=float(json.load(open('/run/flip5-volume')).get('volume',.4))
+        except Exception: v=.4
+        try: from echo import Canceller; s.can=Canceller()
+        except OSError as e: log('no echo canceller:',e)
+        rec=lambda:subprocess.Popen(['arecord','-q','-D','hw:0,2','-f','S16_LE','-r','48000','-c','2','-t','raw','--buffer-time=120000','--period-time=20000'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        play=lambda:subprocess.Popen(['aplay','-q','-D','hw:0,0','-t','raw','-f','S16_LE','-r','48000','-c','2','-B','160000'],stdin=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        m=[rec()]; p=play(); st=None
+        def ears():
+            """music or the wake words may still hold the microphone: tries again until it is free"""
+            n=0
+            while s.on:
+                b=m[0].stdout.read(3840)
+                if not b:
+                    m[0].kill(); m[0].wait(); n+=1
+                    if n in(1,20): log('microphone busy, trying again')
+                    time.sleep(.2)
+                    if s.on: m[0]=rec()
+                    continue
+                s.i.put(s.near(b))
+                while s.i.qsize()>12: s.i.get()      # never lag behind
+            m[0].kill(); m[0].wait()
+        threading.Thread(target=ears,daemon=True).start(); again=0
+        while s.on:
+            try: x=s.o.get(timeout=.06)
+            except queue.Empty: x=bytes(640)
+            x=audioop.mul(x[:640]+bytes(640-len(x[:640])),2,min(1,v*1.6)); s.ref.put(x); x,st=audioop.ratecv(x,2,1,16000,48000,st)
+            try: p.stdin.write(audioop.tostereo(x,2,1,1)); p.stdin.flush()
+            except OSError:
+                p.kill(); p.wait(); again+=1
+                if again in(1,20): log('speaker busy, trying again')
+                time.sleep(.2); p=play()
+        p.kill(); p.wait()
+    def near(s,b):
+        """microphone of the phone, without the voice that comes out of the speaker next to it"""
+        if not b: return b''
+        b=audioop.tomono(b,2,.5,.5); b=audioop.bias(b,2,-audioop.avg(b,2)); b,s.st3=audioop.ratecv(b,2,1,48000,16000,getattr(s,'st3',None)); s.nb=getattr(s,'nb',b'')+audioop.mul(b,2,7); o=b''
+        while len(s.nb)>=640:
+            x,s.nb=s.nb[:640],s.nb[640:]
+            try: f=s.ref.get_nowait()
+            except queue.Empty: f=bytes(640)
+            while s.ref.qsize()>12: s.ref.get()
+            o+=s.can.run(x,f) if s.can else audioop.mul(x,2,.05 if audioop.rms(f,2)>300 else 1)
+        return o or bytes(2)
+    def pump(s,read):
+        while s.on:
+            try: b=read()
+            except OSError: b=b''
+            if not b: return
+            s.i.put(b)
+            while s.i.qsize()>12: s.i.get()      # never lag behind
+    def mic(s,n):
+        """n samples at 8 or 16 kHz (20 ms)"""
+        w=n//160*160*2 if n==320 else 640
+        while len(s.rest)<640:
+            try: s.rest+=s.i.get_nowait()
+            except queue.Empty: return None
+        x,s.rest=s.rest[:640],s.rest[640:]; s.lv[0]=audioop.rms(x,2)
+        if n==320: return x
+        x,s.st1=audioop.ratecv(x,2,1,16000,8000,s.st1); return (x+bytes(320))[:320]
+    def out(s,x):
+        s.lv[1]=audioop.rms(x,2)
+        if len(x)==320: x,s.st2=audioop.ratecv(x,2,1,8000,16000,s.st2)
+        s.o.put(x)
+        while s.o.qsize()>15: s.o.get()
+    def close(s): s.on=False
+class Echo:
+    """test call without anybody at this phone: says a recorded text (16 kHz mono wav), then repeats what it hears a second later"""
+    def __init__(s,f):
+        import wave
+        w=wave.open(f); s.b=w.readframes(w.getnframes()); w.close(); s.b=bytes(32000)+s.b; s.h=bytearray(); s.a=s.c=None; s.heard=0; s.top=0; s.go=False
+    def mic(s,n):
+        """the recorded text, then his own words 0.6 s later, pauses included"""
+        if s.b: x,s.b=s.b[:640],s.b[640:]; x+=bytes(640-len(x))
+        elif s.go or len(s.h)>=19200: s.go=True; x=bytes(s.h[:640]); del s.h[:640]; x+=bytes(640-len(x)); s.go=len(s.h)>0
+        else: x=bytes(640)
+        if n==320: return x
+        x,s.a=audioop.ratecv(x,2,1,16000,8000,s.a); return (x+bytes(320))[:320]
+    def out(s,x):
+        if len(x)==320: x,s.c=audioop.ratecv(x,2,1,8000,16000,s.c)
+        v=audioop.rms(x,2); s.heard+=v>200; s.top=max(s.top,v)
+        if not s.b: s.h+=x; del s.h[:max(0,len(s.h)-28800)]
+    def close(s): log('test call: heard speech for about %.0f s, loudest %d'%(s.heard/50,s.top))
+def telegram(t):
+    """to his own bot/channel/topic, through the proxy on this phone; tries for a quarter of an hour.
+    Checks /etc/flip5/telegram-call.json first (separate bot, channel/group, or topic), then /etc/flip5/telegram.json (with optional call_chat / call_thread)."""
+    try: base=json.load(open('/etc/flip5/telegram.json'))
+    except Exception: base={}
+    try:
+        c=json.load(open('/etc/flip5/telegram-call.json'))
+        if not c.get('token') and base.get('token'): c['token']=base['token']
+        if not c.get('proxy') and base.get('proxy'): c['proxy']=base['proxy']
+    except Exception:
+        if not base: return log('telegram: not set up')
+        c=dict(base)
+        if base.get('call_chat'): c['chat']=base['call_chat']
+        if base.get('call_thread'): c['thread']=base['call_thread']
+    if not c.get('token') or not c.get('chat'): return log('telegram: not set up')
+    q=lambda x:json.dumps(str(x),ensure_ascii=False)
+    extra='data-urlencode = %s\n'%q('message_thread_id=%s'%c['thread']) if c.get('thread') else ''
+    k='url = "https://api.telegram.org/bot%s/sendMessage"\ndata-urlencode = %s\n%sdata-urlencode = %s\n'%(c['token'],q('chat_id=%s'%c['chat']),extra,q('text='+t[:3500]))
+    for w in(5,20,60,120,240,480,0):
+        for x in(c.get('proxy') or 'http://127.0.0.1:7892',''):
+            r=subprocess.run(['curl','-s','-m','15',*(['-x',x] if x else []),'-K','-'],input=k,capture_output=True,text=True).stdout
+            if '"ok":true' in r: return log('telegram: sent')
+        time.sleep(w)
+    log('telegram: NOT sent')
+RINGS='/usr/local/share/flip5/rings/'
+def mode():
+    """ring, vibrate or silent: chosen on the outer screen"""
+    try: return json.load(open('/etc/flip5/voice.json')).get('sound','ring')
+    except Exception: return 'ring'
+def ringer(go,name=None):
+    """rings while go() is true: in the headphones or on the speaker, as loud as the volume keys say; 0 = silent. Chosen on the outer screen: "ringtone" in /etc/flip5/voice.json, "Off" = only vibrating"""
+    try:
+        c=json.load(open('/etc/flip5/voice.json'))
+        try: ear=json.load(open('/run/flip5-audio-out')).get('dev') or ''
+        except Exception: ear=''
+    except Exception: c,ear={},''
+    v=min(.9,float(c.get('volume_bt',.11) if ear else c.get('volume',.4))); n=name or c.get('ringtone','Marimba')
+    if n=='Off' or v<=0 or mode() in('vibrate','silent'): return
+    f=RINGS+os.path.basename(n)+'.wav'; f=f if os.path.exists(f) else RINGS+'Marimba.wav'
+    try: w=wave.open(f); b=audioop.mul(w.readframes(w.getnframes()),2,v); w.close()
+    except (OSError,wave.Error) as e: return log('ringtone:',e)
+    b+=bytes(0 if name else 48000*4); name or time.sleep(.5)
+    p=subprocess.Popen(['aplay','-q','-D',os.environ.get('FLIP5_RING_DEV') or ear or 'hw:0,0','-t','raw','-f','S16_LE','-r','48000','-c','2','-B','200000'],stdin=subprocess.PIPE,stderr=subprocess.DEVNULL); i=0
+    try:
+        while go() and mode()=='ring':
+            p.stdin.write(b[i:i+9600]); p.stdin.flush(); i+=9600
+            if i>=len(b):
+                if name: p.stdin.close(); p.wait(); return      # only listening to it once
+                i=0
+    except OSError: pass
+    p.kill(); p.wait()
+class Voice:
+    """login at the voice service, kept alive; each login is a thread of its own, because it lives in the name space "ims" """
+    def __init__(s,tell,got_sms,missed=lambda n:None): s.tell,s.got,s.missed=tell,got_sms,missed; s.ims=None; s.call=None; s.snd=None; s.why='Connecting…'; s.info=None; s.pend={}; s.mr=os.urandom(1)[0]; s.smsc=''; s.late=0; s.stop=False; threading.Thread(target=s.keep,daemon=True).start(); s.line=None; s.wx_start()
+    def keep(s):
+        n=0
+        while not s.stop:
+            t=threading.Thread(target=s.session,daemon=True); s.good=False; t.start(); t.join(); s.ims=None; s.info=s.info; s.tell(); n=0 if s.good else n+1; n=s.rest(min(300,4*2**min(n,6)),n)
+    def rest(s,t,n):
+        """wait before the next login; a new mobile connection (card changed) ends the waiting at once"""
+        def at():
+            try: return os.stat('/run/flip5-5g.json').st_mtime
+            except OSError: return 0
+        a,end=at(),time.monotonic()+t
+        while time.monotonic()<end and not s.stop:
+            time.sleep(1); b=at()
+            if b and b!=a: time.sleep(1.5); return 0
+            a=b
+        return n
+    def session(s):
+        import struct,imsnet,imssip
+        try: card=open('/run/flip5-sim').read().strip()
+        except OSError: card='ok'
+        if card in('none','bad','pin','puk'):
+            s.why={'none':'No SIM card','bad':'The SIM card does not answer','pin':'The SIM card needs its PIN','puk':'The SIM card is locked (PUK)'}[card]; return
+        from smspdu import unbcd
+        b=I=None; gone=False; s.renew=False
+        try:
+            imsi,imei=imssip.ident()
+            if len(imsi)!=15: raise OSError('SIM not ready')
+            q=imsnet.Qmi(11); qnas=imsnet.Qmi(3)
+            def sim(rand,autn):
+                d=b'\x10'+rand+b'\x10'+autn; e,T=q.ask(0x34,(1,b'\0\0'),(2,b'\x03'+struct.pack('<H',len(d))+d),t=15); r=T.get(0x11,b'\0\0')[2:]
+                if r[:1]!=b'\xdb': raise OSError('the SIM did not answer the challenge')
+                o=[]; i=1
+                for _ in range(3): o.append(r[i+1:i+1+r[i]]); i+=1+r[i]
+                return tuple(o),None
+            imssip.imsnet_sim=sim; e,T=q.ask(0x21,(1,b'\0\0'),(2,b'\x42\x6f\x04\x00\x3f\xff\x7f'),(3,b'\1\0\0\0')); a=T.get(0x11,b'')[2:][-28:]
+            if len(a)==28 and a[13]!=255: s.smsc=('+' if a[14]==0x91 else '')+unbcd(a[15:14+a[13]],20)
+            b=imsnet.Bearer(imsi); b.up(); imsnet.enter(); c=0
+            rat=subprocess.run(['mmcli','-m','any','-K'],capture_output=True,text=True).stdout
+            mrat=re.search(r'access-technologies\.value\[1\]\s*:\s*(\S+)',rat); rname=mrat[1] if mrat else '5gnr'
+            for srv in b.pcscf:
+                I=imssip.Ims(b,imsi,imei,lambda *a:log('ims:',*a)); I.rat=rname; I.nas=qnas
+                try: c,m=I.login(srv)
+                except OSError as e: log('login:',imssip.hide(str(e))[:100]); continue
+                if c==200: break
+            if c!=200: raise OSError('the voice service refused the login (%s)'%c)
+            I.log=lambda *a:log(*a); I.line.k.setsockopt(1,9,1); [I.line.k.setsockopt(6,o,v) for o,v in((4,240),(5,20),(6,3))]; I.begin(s.request); I.sub_reg(); s.ims=I; s.good=True; s.why=''; log('voice service ready'); s.tell(); until=time.monotonic()+max(300,I.exp-400)
+            while I.alive and not s.stop:
+                time.sleep(2)
+                if b.lost(): gone=True; log('voice connection closed by the network'); break
+                if (s.renew or time.monotonic()>until) and not s.call:
+                    if not s.renew and I.refresh()==200: until=time.monotonic()+max(300,I.exp-400); continue
+                    log('login is renewed'); break
+        except OSError as e: s.why=NOCALL; log('voice service:',str(e)[:120])
+        except Exception as e: s.why=NOCALL; log('voice service:',repr(e)[:160])
+        finally:
+            s.ims=None
+            if s.call and not (s.info or {}).get('wx'): s.call.end('Connection lost')      # a WeChat call does not need this line
+            if I:
+                try: I.logout(gone)
+                except Exception: pass
+            if b:
+                try: b.down()
+                except Exception: pass
+    # ---- WeChat calls: the same ringing, sound and screen as a phone call (wxcall.py). The assistant never takes them
+    def wx_start(s):
+        if not os.path.exists('/opt/wechat/wx'): return      # WeChat is not installed
+        try: import wxcall; s.line=wxcall.Line(s.wx_in,log,lambda:s.tell())
+        except Exception as e: log('WeChat calls are off:',repr(e)[:120])
+    def wx_make(s,video,cid='',rev=0):
+        import wxcall
+        box=[]; c=wxcall.Call(s.line,lambda n:s.snd.mic(n) if s.snd else None,lambda x:s.snd and s.snd.out(x),lambda st:s.wx_state(box[0],st),video,cid,rev); box.append(c); return c
+    def wx_in(s,cid,rev,video,who):
+        import wxcall
+        if s.call: return log('a WeChat call comes while another call is on')
+        open(CALLING,'w').close(); c=s.wx_make(video,cid,rev); s.call=c; s.info=dict(state='incoming',number=wxcall.name(who) or 'WeChat contact',wx=True,video=video); log('incoming WeChat call'); s.tell(); poke(); threading.Thread(target=s.ring,args=(c,),daemon=True).start(); return c
+    def wx_state(s,c,st):
+        if s.call is not c or not s.info: return
+        s.info.update(cam=c.cam and c.video,nocam=c.nocamera,pics=bool(c.v and c.v.on),far=c.far_cam and c.video,quiet=c.far_mute,mute=c.muted)
+        if st: s.state(st)
+        else: s.tell(); poke()
+    def wx_dial(s,m):
+        v=bool(m.get('video'))
+        if s.call: return log('WeChat call: another call is on')
+        if not s.line or not s.line.on:
+            i=s.info=dict(state='ended',number=str(m.get('name') or 'WeChat contact')[:40],wx=True,why='WeChat is not ready for calls'); s.tell(); poke(); time.sleep(3)
+            if s.info is i: s.info=None; s.tell(); poke()
+            return
+        open(CALLING,'w').close(); s.info=dict(state='dialing',number=str(m.get('name') or 'WeChat contact')[:40],wx=True,video=v); c=s.wx_make(v); s.call=c; s.sound(Sound.headset()); s.tell(); poke(); log('WeChat call goes out'); c.dial(str(m['id']))
+    # ---- calls
+    def state(s,x):
+        c=s.call
+        if x=='ended':
+            if (s.info or {}).get('state')=='incoming' and c and c.why=='Missed call' and not s.info.get('wx'): s.missed(s.info.get('number') or '?')
+            snd,s.snd=s.snd,None; snd and snd.close()
+            if (s.info or {}).get('helper') and hasattr(snd,'last'): threading.Thread(target=lambda n=s.info.get('number') or '?',h=snd:s.note(n,h.last(),h.transcript()),daemon=True).start()
+            s.info=dict(s.info or {},state='ended',why=c.why if c else 'Not connected'); s.tell(); poke()
+            log('call ended: %s. %s (sent=%d got=%d lv=%s)'%((c.why,c.rtp.quality() if c.rtp.cnt else 'no sound',c.rtp.sent,c.rtp.got,getattr(snd,'lv',None)) if c else ('not connected','',0,0,None)))
+            def later():
+                time.sleep(2.5); s.call=None; s.info=None
+                try: os.remove(CALLING)
+                except OSError: pass
+                s.tell(); poke()
+            threading.Thread(target=later,daemon=True).start(); return
+        s.info=dict(s.info or {},state=x)
+        if x=='active': s.info['since']=time.time()
+        s.tell(); poke()
+    def sound(s,ear):
+        o,s.snd=s.snd,Sound(ear); o and o.close(); s.info['ear']=ear
+    def dial(s,num,test=''):
+        import imscall,imsnet
+        if s.call or not s.ims: return
+        open(CALLING,'w').close(); s.info=dict(state='dialing',number=num); s.snd=Echo(test) if test else None; test or s.sound(Sound.headset()); s.tell()
+        try: imsnet.enter(); s.call=imscall.Call(s.ims,lambda n:s.snd.mic(n) if s.snd else None,lambda x:s.snd and s.snd.out(x),s.state); s.call.dial(num)
+        except Exception as e: log('dial:',repr(e)[:120]); s.state('ended')
+    def note(s,n,w,chat=None):
+        """the assistant had this call: advertisements are only kept, everything else is also sent to him"""
+        from helper import kind
+        k=kind(w); log('the assistant had a call:',k); t='\n'.join(chat if chat else w)
+        if k=='empty': s.missed(n,'Missed call. The assistant answered, but nothing was said.')
+        elif k=='ad': s.missed(n,'Advertisement (not sent to Telegram):\n'+t,new=False)
+        else: s.missed(n,('Careful, this sounds like a scam:\n' if k=='scam' else 'The assistant took the call:\n')+t,tele=('⚠️ Sounds like a scam call from ' if k=='scam' else '📞 Call from ')+n+'\n'+t)
+    def helper(s,c):
+        """the assistant takes this call"""
+        from helper import Helper
+        if s.call is not c or s.info.get('state')!='incoming': return
+        def show(w): s.info['words']=w; s.tell(); poke()
+        s.info.update(helper=True,words=[]); s.snd=Helper(show,c.hangup,log); c.answer(); log('the assistant answers')
+    def order(s,m):
+        op=m['op']; c=s.call
+        if op=='dial': return s.dial(m['number'],m.get('test') or '')
+        if op=='wxdial': return s.wx_dial(m)
+        if not c: return
+        if op=='hangup': c.reject() if s.info.get('state')=='incoming' else c.hangup()
+        elif op=='helper' and s.info.get('state')=='incoming' and not s.info.get('wx'): s.helper(c)
+        elif op=='answer' and s.info.get('state')=='incoming' and s.info.get('wx'): s.info['state']='joining'; s.tell(); poke(); s.sound(Sound.headset()); c.answer(m.get('video',True)); s.wx_state(c,'')
+        elif op=='camera' and s.info.get('wx') and c.video: c.camera(bool(m.get('on'))); s.wx_state(c,'')
+        elif op=='camturn' and s.info.get('wx'): c.v and c.v.say('T',str(int(m['turn'])%360).encode())
+        elif op=='take' and s.info.get('helper'): s.info['helper']=False; s.sound(Sound.headset()); s.tell(); poke()
+        elif op=='answer' and s.info.get('state')=='incoming': s.sound(Sound.headset()); c.answer()
+        elif op=='key' and not s.info.get('wx') and c.rtp.on and str(m.get('key')) in '0123456789*#': c.rtp.keys.put(str(m['key']))
+        elif op=='mute': c.rtp.mute=bool(m.get('on')); s.info['mute']=c.rtp.mute; s.tell()
+        elif op=='output' and (s.info.get('ear') or Sound.headset()): s.sound(not s.info.get('ear')); s.tell()
+    def request(s,m,L):
+        import imscall,imssip
+        I=s.ims
+        log('sip <-',m.method,'req:',m.get('require') or '-','sup:',m.get('supported') or '-','ct:',(m.get('content-type') or '-').split(';')[0],'ev:',m.get('event') or '-')
+        if s.call and m.get('call-id')==s.call.id: return s.call.request(m,L)
+        if m.method=='MESSAGE': return s.message(m,L)
+        if m.method=='OPTIONS':
+            I.reply(m,L,200,'OK',uuid.uuid4().hex[:10],[I.contact(True),'Allow: INVITE,ACK,CANCEL,BYE,UPDATE,PRACK,MESSAGE,NOTIFY,OPTIONS,INFO,REFER','Accept: application/sdp','Supported: 100rel,timer'],rr=False)
+            return
+        if m.method=='NOTIFY': return I.reply(m,L,200,'OK','x1')
+        if m.method=='INVITE':
+            if s.call: return I.reply(m,L,486,'Busy Here','x1')
+            open(CALLING,'w').close(); c=imscall.Call(I,lambda n:s.snd.mic(n) if s.snd else None,lambda x:s.snd and s.snd.out(x),s.state); s.call=c
+            who=re.search(r'(?:sip|tel):(\+?[\d*#]+)',m.get('p-asserted-identity') or m.get('from')); w=who[1] if who else ''; s.info=dict(state='incoming',number=w[3:] if w.startswith('+86') and len(w)==14 else w or 'Unknown'); s.info['forwarded']=bool(m.get('diversion')) or 'cause' in ' '.join(m.all('history-info')).lower(); log('incoming call','(forwarded)' if s.info['forwarded'] else ''); s.tell(); poke(); c.incoming(m,L); threading.Thread(target=s.ring,args=(c,),daemon=True).start(); return
+        if m.method!='ACK': I.reply(m,L,481 if m.method in('BYE','CANCEL') else 405,'No' ,'x1')
+    def ring(s,c):
+        threading.Thread(target=ringer,args=(lambda:s.call is c and (s.info or {}).get('state')=='incoming',),daemon=True).start()
+        try: q=json.load(open('/etc/flip5/voice.json'))
+        except Exception: q={}
+        w=(s.info or {}).get('number'); ex=w in [str(x) for x in q.get('answer_except',[])]; ex and q.get('answer') and log('on the list of exceptions: only rings')
+        if q.get('answer') and not ex and not (s.info or {}).get('wx'):
+            def later():
+                import helper,imsnet
+                t=time.monotonic()+(3 if (s.info or {}).get('forwarded') else max(5,min(40,float(q.get('answer_after',20)))))      # forwarded: it has been ringing long enough at the other phone
+                ok=helper.ready()
+                while time.monotonic()<t and s.call is c: time.sleep(.3)
+                if ok: s.helper(c)
+                else: log('the assistant cannot answer: speech program not ready')
+            threading.Thread(target=later,daemon=True).start()
+        while s.call is c and (s.info or {}).get('state')=='incoming': mode()=='silent' or subprocess.run(['/usr/local/sbin/flip5-vibrate','700','100'],stderr=subprocess.DEVNULL); time.sleep(1.6 if mode()!='silent' else .4)
+    # ---- SMS
+    def message(s,m,L):
+        import smspdu
+        I=s.ims; I.reply(m,L,200,'OK','x1')
+        if 'vnd.3gpp.sms' not in m.get('content-type') or not m.body: return
+        k,ref,x=smspdu.rp(m.body)
+        if k in('ack','error'):
+            q=s.pend.get(ref); q and q.put(None if k=='ack' else 'the network refused it (%s)'%x)
+        elif k=='data':
+            d=smspdu.deliver(x); to=(re.findall(r'<((?:sip|tel):[^>]+)>',m.get('p-asserted-identity') or m.get('from')) or [''])[0]
+            d and s.got(d)
+            if to: s.post(to,smspdu.rpack(ref),['In-Reply-To: '+m.get('call-id')])
+    def post(s,uri,body,extra=()):
+        I=s.ims; me=next((u for u in I.uris if u.startswith('sip:')),I.pub); i=uuid.uuid4().hex; q=queue.Queue(); I.wait[(i,'1','MESSAGE')]=q
+        h=['MESSAGE %s SIP/2.0'%uri,I.via(),*I.common(),'Route: <sip:[%s]:%d;lr>'%(I.server,I.pps),*['Route: '+r for r in I.route],'From: <%s>;tag=%s'%(me,uuid.uuid4().hex[:10]),'To: <%s>'%uri,'Call-ID: '+i,'CSeq: 1 MESSAGE','P-Preferred-Identity: <%s>'%me,'Accept-Contact: *;+g.3gpp.smsip','Request-Disposition: no-fork','Allow: MESSAGE','Require: sec-agree','Proxy-Require: sec-agree',*extra,'Content-Type: application/vnd.3gpp.sms','Content-Transfer-Encoding: binary','Content-Length: %d'%len(body),'','']
+        I.send(I.line,'\r\n'.join(h).encode()+body); return q
+    def sms(s,num,text):
+        """None = sent, otherwise why not"""
+        import smspdu
+        if not s.ims: return 'no voice service'
+        if not s.smsc: return 'no message centre on the SIM'
+        P=smspdu.submit(num,text,s.mr+1)
+        for p in P:
+            s.mr=(s.mr+1)&255; r=s.pend[s.mr]=queue.Queue(); q=s.post('sip:%s@%s;user=phone'%(s.smsc,s.ims.dom),smspdu.rpdata(s.mr,s.smsc,p))
+            try:
+                while 1:
+                    a=q.get(timeout=20)
+                    if a.code>=200: break
+                if a.code>=300: return 'answer %d %s'%(a.code,a.get('reason')[:60])
+                e=r.get(timeout=40)
+                if e: return e
+            except queue.Empty: return 'no answer from the message centre'
+            finally: s.pend.pop(s.mr,None)
+        return None
+def run():
+    import gi; gi.require_version('Gio','2.0')
+    from gi.repository import Gio,GLib
+    V=GLib.Variant; bus=Gio.bus_get_sync(Gio.BusType.SYSTEM,None); modem=['']; seen=set(); vo=[None]; last=['']; bits={}
+    try: L=json.load(open(F))
+    except Exception: L=[]
+    for m in L:
+        if m.pop('busy',None): m['bad']=True
+    known={m['key'] for m in L if m.get('key')}
+    def show(save=False):
+        L.sort(key=lambda m:-m['t']); v=[m for m in L if not m.get('gone')]
+        if save: put(F,L[:KEEP],0o600)
+        put(J,dict(sms=[{k:m.get(k) for k in('id','who','text','t','out','new','bad','busy')} for m in v[:40]],unread=sum(1 for m in v if m.get('new')),voice=bool(vo[0] and vo[0].ims),voice_why=vo[0].why if vo[0] else NOCALL,wxcalls=bool(vo[0] and vo[0].line and vo[0].line.on),call=vo[0].info if vo[0] else None,last=last[0],modem=bool(modem[0])),0o600)
+    def call(path,iface,meth,args,done,t=60):
+        def cb(b,r):
+            try: x=b.call_finish(r).unpack()
+            except GLib.Error as e: return done(e.message,None)
+            done(None,x)
+        bus.call(MM,path,iface,meth,args,None,Gio.DBusCallFlags.NONE,t*1000,None,cb)
+    def got(p):
+        """one message in the modem: copy it if it is new"""
+        def have(e,x):
+            if e: seen.discard(p); return
+            q=x[0]
+            if q.get('PduType')!=1: return      # 1 = received
+            if q.get('State')!=3: seen.discard(p); return      # 3 = complete; otherwise parts are missing, look again later
+            t=q.get('Text') or ''; key='%s|%s|%s'%(q.get('Number'),q.get('Timestamp'),zlib.crc32(t.encode()))
+            if key in known: return
+            known.add(key); L.append(dict(id=uuid.uuid4().hex[:8],who=q.get('Number') or '?',text=t,t=when(q.get('Timestamp') or ''),out=False,new=True,key=key)); show(True); log('message received')
+        if p in seen: return
+        seen.add(p); call(p,'org.freedesktop.DBus.Properties','GetAll',V('(s)',(SM,)),have,10)
+    def look():
+        def found(e,x):
+            m=next((p for p,i in (x[0] if x else {}).items() if MS in i),'')
+            if m!=modem[0]: modem[0]=m; seen.clear(); log('modem' if m else 'no modem'); show()
+            if m: call(m,MS,'List',None,lambda e,x:[got(p) for p in (x[0] if x else [])],10)
+        call('/org/freedesktop/ModemManager1','org.freedesktop.DBus.ObjectManager','GetManagedObjects',None,found,10); return True
+    def send(num,text):
+        m=dict(id=uuid.uuid4().hex[:8],who=num,text=text,t=time.time(),out=True,busy=True); L.append(m); show(True); t0=time.monotonic()
+        def end(e):
+            m.pop('busy',None)
+            if e: m['bad']=True
+            show(True); log('message','NOT sent: '+e[:120] if e else 'sent in %.1f s'%(time.monotonic()-t0)); return False
+        if not DRY and vo[0] and vo[0].ims: return threading.Thread(target=lambda:(lambda e:GLib.idle_add(end,e))(vo[0].sms(num,text)),daemon=True).start()
+        if DRY: return GLib.timeout_add(500,end,'test' if num.endswith('9') else None)
+        if not modem[0]: return end('no modem')
+        def made(e,x):
+            if e: return end(e)
+            seen.add(x[0]); call(x[0],SM,'Send',None,lambda e,_:end(e),90)
+        call(modem[0],MS,'Create',V('(a{sv})',({'number':V('s',num),'text':V('s',text)},)),made,15)
+    def order(m):
+        op=m.get('op'); x=next((q for q in L if q['id']==m.get('id')),None)
+        if op=='send':
+            n=clean(m.get('number') or ''); t=str(m.get('text') or '').strip()[:480]
+            send(n,t) if n and t else log('send: number or text missing')
+        elif op=='seen' and x: x['new']=False; show(True)
+        elif op=='delete' and x: x.update(gone=True,new=False); show(True)      # only hidden on the screen
+        elif op=='renew' and vo[0]: vo[0].renew=True      # log in again now
+        elif op in('dial','wxdial','camera','camturn','answer','hangup','key','mute','output','helper','take') and vo[0]:
+            if op=='dial':
+                m['number']=clean(m.get('number') or '')
+                if not m['number']: return False
+                last[0]=m['number']
+            threading.Thread(target=vo[0].order,args=(m,),daemon=True).start()
+        return False
+    bus.signal_subscribe(MM,MS,'Added',None,None,0,lambda *a:GLib.timeout_add(300,lambda p:got(p) and False,a[5].unpack()[0])); show(); look(); GLib.timeout_add_seconds(60,look)
+    if os.path.exists(S): os.unlink(S)
+    k=socket.socket(socket.AF_UNIX); k.bind(S); os.chmod(S,0o600); k.listen(4)
+    def serve():
+        while 1:
+            c,_=k.accept(); c.settimeout(2)
+            try:
+                b=b''
+                while not b.endswith(b'\n'):
+                    z=c.recv(65536)
+                    if not z: break
+                    b+=z
+                GLib.idle_add(order,json.loads(b))
+            except (OSError,ValueError): pass
+            c.close()
+    def came(d):
+        """an SMS over the voice service; long ones come in parts"""
+        def add():
+            t=d['text']
+            if d['part']:
+                k=(d['who'],)+d['part'][:2]; b=bits.setdefault(k,{}); b[d['part'][2]]=t
+                if len(b)<d['part'][1]: return False
+                t=''.join(b[i] for i in sorted(b)); bits.pop(k)
+            key='%s|%s|%s'%(d['who'],d['t'],zlib.crc32(t.encode()))
+            if key in known: return False
+            w=d['who']; w=w[3:] if w.startswith('+86') and len(w)==14 else w; known.add(key); L.append(dict(id=uuid.uuid4().hex[:8],who=w,text=t,t=d['t'] or time.time(),out=False,new=True,key=key)); show(True); log('message received'); subprocess.Popen(['/usr/local/sbin/flip5-vibrate','60','80'],stderr=subprocess.DEVNULL); return False
+        GLib.idle_add(add)
+    def missed(n,text='Missed call',new=True,tele=''):
+        def add():
+            if tele: threading.Thread(target=telegram,args=(tele,),daemon=True).start()      # started here: this thread lives in the normal network
+            L.append(dict(id=uuid.uuid4().hex[:8],who=n,text=text,t=time.time(),out=False,new=new)); show(True); return False
+        GLib.idle_add(add)
+    if os.path.exists(CALLING): os.remove(CALLING)
+    if not DRY: vo[0]=Voice(lambda:GLib.idle_add(lambda:show() and False),came,missed)
+    threading.Thread(target=serve,daemon=True).start(); log('ready'); GLib.MainLoop().run()
+def main(a):
+    if a[:1]==['run']: return run()
+    if os.geteuid() and not B: sys.exit('Please run it with sudo.')
+    if a[:1]==['send'] and len(a)>2: return ask(op='send',number=a[1],text=' '.join(a[2:]))
+    if a[:1]==['dial'] and len(a)==2: return ask(op='dial',number=a[1])
+    if a[:1]==['testcall'] and len(a)==3: return ask(op='dial',number=a[1],test=a[2])
+    if a[:1] in(['hangup'],['answer'],['renew']): return ask(op=a[0])
+    if a[:1]==['ring'] and len(a)==2: return ringer(lambda:not os.path.exists(CALLING),a[1])
+    if a[:1]==['key'] and len(a)==2: return ask(op='key',key=a[1])
+    if a: return print(__doc__)
+    d=json.load(open(J)); print('modem:',d['modem'],' voice service:',d['voice'] or d['voice_why'],' call:',(d.get('call') or {}).get('state'),' unread:',d['unread'])
+    for m in d['sms'][:15]: print(time.strftime('%m-%d %H:%M',time.localtime(m['t'])),'to  ' if m['out'] else 'from',m['who'],'(NOT SENT)' if m['bad'] else '(sending)' if m['busy'] else '',m['text'][:70])
+main(sys.argv[1:])

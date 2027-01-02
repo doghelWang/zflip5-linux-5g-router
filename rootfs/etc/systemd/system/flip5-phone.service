@@ -1,0 +1,10 @@
+[Unit]
+Description=SMS and calls for the outer screen
+After=ModemManager.service
+[Service]
+ExecStart=/usr/local/sbin/flip5-phone run
+Restart=always
+RestartSec=10
+Nice=2
+[Install]
+WantedBy=multi-user.target
