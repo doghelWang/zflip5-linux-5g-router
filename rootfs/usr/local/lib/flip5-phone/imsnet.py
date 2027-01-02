@@ -89,37 +89,46 @@ def sim(rand,autn):
         if r[:1]==b'\xdc': return None,r[2:2+r[1]]
         raise OSError('SIM: status %s'%T.get(0x10,b'').hex())
 from cryptography.hazmat.primitives.ciphers import Cipher,algorithms,modes
+class Sa:
+    """one set of keys: out {server port: spi}, inn {spi of ours}, pc = our own port that belongs to these keys only"""
+    def __init__(s,alg,ealg,ck,ik,out,inn,pc=0,ok=True):
+        s.out,s.inn,s.pc,s.ok=dict(out),set(inn),pc,ok; s.aes=ealg=='aes-cbc'; s.des=ealg=='des-ede3-cbc'; s.ck=ck; s.h,s.ik=(hashlib.md5,ik) if 'md5' in alg else (hashlib.sha1,ik+bytes(4)); s.sq={}; s.seen={}
+    def crypt(s,iv,d,enc):
+        a=algorithms.AES(s.ck) if s.aes else algorithms.TripleDES(s.ck+s.ck[:8]); c=Cipher(a,modes.CBC(iv)); c=c.encryptor() if enc else c.decryptor(); return c.update(d)+c.finalize()
 class Esp:
     """transport mode between this phone and the call server. The kernel's TCP and UDP run through a TUN device, this wraps and unwraps"""
-    def __init__(s,me,peer,dev,alg,ealg,ck,ik,out,inn,mtu=1500):
-        """out {server port: spi}, inn {spi of ours}"""
-        s.me,s.peer=socket.inet_pton(10,me),socket.inet_pton(10,peer); s.out,s.inn=out,set(inn); s.sq={}; s.aes=ealg=='aes-cbc'; s.ck=ck; s.des=ealg=='des-ede3-cbc'
-        s.h,s.ik=(hashlib.md5,ik) if 'md5' in alg else (hashlib.sha1,ik+bytes(4)); s.bad=s.good=s.miss=s.tunerr=0; s.plain=None; s.seen={}
+    def __init__(s,me,peer,dev,sa):
+        s.me,s.peer=socket.inet_pton(10,me),socket.inet_pton(10,peer); s.sas=[sa]; s.bad=s.good=s.miss=s.tunerr=s.odd=0
         s.r=socket.socket(10,socket.SOCK_RAW,50); s.r.setsockopt(1,25,dev.encode()+b'\0'); s.r.setsockopt(1,8,1<<20)
         s.t=os.open('/dev/net/tun',os.O_RDWR); fcntl.ioctl(s.t,0x400454ca,struct.pack('16sH22x',b'imsec0',0x1001)); s.name='imsec0'
         sh('sysctl','-qw','net.ipv6.conf.imsec0.addr_gen_mode=1','net.ipv6.conf.imsec0.accept_ra=0',ok=True); sh('ip','link','set','imsec0','mtu','1400','up'); sh('ip','-6','route','replace',peer+'/128','dev','imsec0','src',me,'metric','10'); sh('ip','-6','route','replace',peer+'/128','dev',dev,'metric','2000')
         s.on=True; threading.Thread(target=s.run,daemon=True).start()
-    def crypt(s,iv,d,enc):
-        a=algorithms.AES(s.ck) if s.aes else algorithms.TripleDES(s.ck+s.ck[:8]); c=Cipher(a,modes.CBC(iv)); c=c.encryptor() if enc else c.decryptor(); return c.update(d)+c.finalize()
-    def wrap(s,nh,d,spi):
-        n=s.sq[spi]=s.sq.get(spi,0)+1; b=16 if s.aes else 8 if s.des else 4; p=-(len(d)+2)%b; d+=bytes(range(1,p+1))+bytes((p,nh))
-        if s.aes or s.des: iv=os.urandom(b); d=iv+s.crypt(iv,d,True)
-        d=struct.pack('>II',spi,n)+d; return d+hmac.new(s.ik,d,s.h).digest()[:12]
+    def add(s,sa): s.sas=[sa]+s.sas
+    def drop(s,sa): s.sas=[a for a in s.sas if a is not sa]
+    def commit(s,sa): sa.ok=True; s.sas=[sa]+[a for a in s.sas if a is not sa][:1]      # the set before stays for what is still on its way
+    def pick(s,sp,dp):
+        """the keys for a packet from our port sp to the server's port dp"""
+        L=[a for a in s.sas if dp in a.out]
+        return next((a for a in L if a.pc and a.pc==sp),None) or next((a for a in L if a.ok),None)
+    def wrap(s,a,nh,d,spi):
+        n=a.sq[spi]=a.sq.get(spi,0)+1; b=16 if a.aes else 8 if a.des else 4; p=-(len(d)+2)%b; d+=bytes(range(1,p+1))+bytes((p,nh))
+        if a.aes or a.des: iv=os.urandom(b); d=iv+a.crypt(iv,d,True)
+        d=struct.pack('>II',spi,n)+d; return d+hmac.new(a.ik,d,a.h).digest()[:12]
     def unwrap(s,p):
         if len(p)<24: return None
-        spi,n=struct.unpack('>II',p[:8])
-        if spi not in s.inn or not hmac.compare_digest(hmac.new(s.ik,p[:-12],s.h).digest()[:12],p[-12:]): return None
-        top,mask=s.seen.get(spi,(0,0))
+        spi,n=struct.unpack('>II',p[:8]); a=next((a for a in s.sas if spi in a.inn),None)
+        if not a or not hmac.compare_digest(hmac.new(a.ik,p[:-12],a.h).digest()[:12],p[-12:]): return None
+        top,mask=a.seen.get(spi,(0,0))
         if n+256<=top or n<=top and mask>>(top-n)&1:
-            s.odd=getattr(s,'odd',0)+1
+            s.odd+=1
             if s.odd<20: print('esp: packet out of order, number %d, newest %d'%(n,top),flush=True)
             top=max(top,n); mask|=1
-        s.seen[spi]=(n,(mask<<min(n-top,256)|1)&((1<<256)-1)) if n>top else (top,mask|1<<min(top-n,255))
+        a.seen[spi]=(n,(mask<<min(n-top,256)|1)&((1<<256)-1)) if n>top else (top,mask|1<<min(top-n,255))
         d=p[8:-12]
-        if s.aes or s.des:
-            b=16 if s.aes else 8
+        if a.aes or a.des:
+            b=16 if a.aes else 8
             if len(d)<2*b or len(d)%b: return None
-            d=s.crypt(d[:b],d[b:],False)
+            d=a.crypt(d[:b],d[b:],False)
         if d[-2]+2>len(d): return None
         return d[-1],d[:-2-d[-2]]
     def run(s):
@@ -137,8 +146,8 @@ class Esp:
                     else:
                         p=os.read(s.t,65536)
                         if p[0]>>4!=6 or p[24:40]!=s.peer or p[6] not in(6,17): continue
-                        dp=struct.unpack('>H',p[42:44])[0]; spi=s.out.get(dp)
-                        if spi: s.r.sendto(s.wrap(p[6],p[40:],spi),(socket.inet_ntop(10,s.peer),0))
+                        sp,dp=struct.unpack('>HH',p[40:44]); a=s.pick(sp,dp)
+                        if a: s.r.sendto(s.wrap(a,p[6],p[40:],a.out[dp]),(socket.inet_ntop(10,s.peer),0))
                         else: s.miss+=1
                 except OSError: pass
                 except Exception: s.bad+=1      # one broken packet must not end the calls

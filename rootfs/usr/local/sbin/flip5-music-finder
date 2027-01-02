@@ -28,9 +28,8 @@ class Way:
         s.p=p; s.born=time.time(); s.lock=threading.Lock(); s.proxies={'http':p,'https':p} if p else {'http':'','https':''}
         s.web=requests.Session(); s.web.trust_env=False; s.web.proxies=dict(s.proxies) if p else {}; s.yt=None; s.dl=s.new()
     def new(s):
-        # Reuse optional signed-in Chrome profile (`BASICTEXT` avoids keyring prompt) so datacenter proxy exits pass YouTube's bot check.
         o=dict(format='bestaudio',noplaylist=True,logger=Quiet(),retries=1,js_runtimes={'deno':{}},proxy=s.p or '',socket_timeout=15,extractor_args={'youtube':{'skip':['hls','dash','translated_subs']}})
-        if os.path.isdir('/var/lib/flip5/youtube/chrome/Default'): o['cookiesfrombrowser']=('chrome','/var/lib/flip5/youtube/chrome/Default','BASICTEXT')
+        # Never uses the YouTube sign-in of the phone: Google could limit that account.
         return yt_dlp.YoutubeDL(o)
     def fresh(s):
         """new connections; the one that works is kept"""
@@ -47,6 +46,10 @@ def way(p):
         w=K.get(p)
         if not w or time.time()-w.born>6*3600: w=K[p]=Way(p)      # a fresh one now and then
         return w
+NO='/run/flip5-music-finder/refused'      # YouTube asks for a sign-in: we do not go on asking, flip5-music plays what is on the phone
+def refused():
+    try: return time.time()-os.stat(NO).st_mtime<1800
+    except OSError: return False
 class Job:
     """one song on its way to the phone. It can be played while it arrives (Play below)"""
     def __init__(s,w,i): s.w=w; s.i=i; s.n=0; s.full=0; s.ext='webm'; s.error=''; s.end=threading.Event(); s.news=threading.Condition(); s.t=C+'.tmp/%s.%d'%(i,int(time.time()*1000)); threading.Thread(target=s.run,daemon=True).start()
@@ -55,11 +58,13 @@ class Job:
     def run(s):
         a=time.time(); no=0
         try:
+            if refused(): raise OSError('YouTube refuses new songs at the moment')
             pct(s.i,0)
             for k in range(3):
                 try: no+=s.load(s.w.info(s.i)); break
                 except Exception as e:
                     print('save',s.i,'try',k+1,':',str(e)[:120],flush=True)
+                    if 'not a bot' in str(e): open(NO,'w').close(); raise
                     if k==2: raise
                     time.sleep(.5)
             os.replace(s.t,C+s.i+'.'+s.ext); print('song %s: %d kB in %.1f s, %d refused'%(s.i,s.n//1000,time.time()-a,no),flush=True)

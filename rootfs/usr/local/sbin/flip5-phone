@@ -207,7 +207,7 @@ class Voice:
         if card in('none','bad','pin','puk'):
             s.why={'none':'No SIM card','bad':'The SIM card does not answer','pin':'The SIM card needs its PIN','puk':'The SIM card is locked (PUK)'}[card]; return
         from smspdu import unbcd
-        b=I=None; gone=False; s.renew=False
+        b=I=None; gone=False; s.renew=s.soft=False
         try:
             imsi,imei=imssip.ident()
             if len(imsi)!=15: raise OSError('SIM not ready')
@@ -229,11 +229,12 @@ class Voice:
                 except OSError as e: log('login:',imssip.hide(str(e))[:100]); continue
                 if c==200: break
             if c!=200: raise OSError('the voice service refused the login (%s)'%c)
-            I.log=lambda *a:log(*a); I.line.k.setsockopt(1,9,1); [I.line.k.setsockopt(6,o,v) for o,v in((4,240),(5,20),(6,3))]; I.begin(s.request); I.sub_reg(); s.ims=I; s.good=True; s.why=''; log('voice service ready'); s.tell(); until=time.monotonic()+max(300,I.exp-400)
+            I.log=lambda *a:log(*a); imssip.keepalive(I.line.k); I.begin(s.request); I.sub_reg(); s.ims=I; s.good=True; s.why=''; log('voice service ready'); s.tell(); until=time.monotonic()+max(300,I.exp-400)
             while I.alive and not s.stop:
                 time.sleep(2)
                 if b.lost(): gone=True; log('voice connection closed by the network'); break
-                if (s.renew or time.monotonic()>until) and not s.call:
+                if (s.renew or s.soft or time.monotonic()>until) and not s.call:
+                    s.soft=False
                     if not s.renew and I.refresh()==200: until=time.monotonic()+max(300,I.exp-400); continue
                     log('login is renewed'); break
         except OSError as e: s.why=NOCALL; log('voice service:',str(e)[:120])
@@ -329,7 +330,7 @@ class Voice:
     def request(s,m,L):
         import imscall,imssip
         I=s.ims
-        log('sip <-',m.method,'req:',m.get('require') or '-','sup:',m.get('supported') or '-','ct:',(m.get('content-type') or '-').split(';')[0],'ev:',m.get('event') or '-')
+        m.method in('OPTIONS','NOTIFY','ACK') or log('sip <-',m.method)
         if s.call and m.get('call-id')==s.call.id: return s.call.request(m,L)
         if m.method=='MESSAGE': return s.message(m,L)
         if m.method=='OPTIONS':
@@ -448,6 +449,7 @@ def run():
         elif op=='seen' and x: x['new']=False; show(True)
         elif op=='delete' and x: x.update(gone=True,new=False); show(True)      # only hidden on the screen
         elif op=='renew' and vo[0]: vo[0].renew=True      # log in again now
+        elif op=='refresh' and vo[0]: vo[0].soft=True      # renew the login now, without a break
         elif op in('dial','wxdial','camera','camturn','answer','hangup','key','mute','output','helper','take') and vo[0]:
             if op=='dial':
                 m['number']=clean(m.get('number') or '')
@@ -496,7 +498,7 @@ def main(a):
     if a[:1]==['send'] and len(a)>2: return ask(op='send',number=a[1],text=' '.join(a[2:]))
     if a[:1]==['dial'] and len(a)==2: return ask(op='dial',number=a[1])
     if a[:1]==['testcall'] and len(a)==3: return ask(op='dial',number=a[1],test=a[2])
-    if a[:1] in(['hangup'],['answer'],['renew']): return ask(op=a[0])
+    if a[:1] in(['hangup'],['answer'],['renew'],['refresh']): return ask(op=a[0])
     if a[:1]==['ring'] and len(a)==2: return ringer(lambda:not os.path.exists(CALLING),a[1])
     if a[:1]==['key'] and len(a)==2: return ask(op='key',key=a[1])
     if a: return print(__doc__)

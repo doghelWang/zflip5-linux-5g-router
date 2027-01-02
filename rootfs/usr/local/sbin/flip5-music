@@ -63,6 +63,11 @@ def finder(t=60,**m):
 def pct(i):
     """percent of a song that has arrived; None = not known"""
     v=rd('/run/flip5-music-finder/%s.pct'%i); return int(v) if v.isdigit() else None
+def refused():
+    """YouTube wanted a sign-in less than half an hour ago"""
+    try: return time.time()-os.stat('/run/flip5-music-finder/refused').st_mtime<1800
+    except OSError: return False
+REFUSED='YouTube refuses new songs now. This one is from the phone.'
 def simple(T):
     """the texts in simplified characters"""
     return (finder(5,op='simple',texts=T) or {}).get('texts') or [t.lower() for t in T]
@@ -317,7 +322,7 @@ def run(save=False):
         """one song onto the phone"""
         t=time.monotonic()
         finder(150,op='save',id=i,way=route or '')
-        if not local(i):
+        if not local(i) and not refused():
           try: subprocess.run([BIN+'python3','-c','import sys;from ytm import cache;cache.download(sys.argv[1],cap_bytes=None)',i],timeout=240,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)      # ytm itself would stop at 2 GB
           except subprocess.TimeoutExpired: pass
         got=local(i); print('%s %s %s in %.0f s'%('saved' if got else 'could not save',why,names.get(i,i),time.monotonic()-t),flush=True)
@@ -359,7 +364,7 @@ def run(save=False):
         def tick():
             while S['state']=='saving': tell(pct=min(99,int((100*len(good)+sum(pct(x) or 0 for x in list(now_)))/n))); time.sleep(.7)
         threading.Thread(target=tick,daemon=True).start(); tell(note=''); T=[threading.Thread(target=work) for _ in range(min(3,n))]; [t.start() for t in T]; [t.join() for t in T]
-        print('saved',len(good),'of',n,flush=True); tell(state='saved',note='',pos=len(good)); time.sleep(6); return
+        print('saved',len(good),'of',n,flush=True); tell(state='error',note='YouTube refuses new songs now') if not good and refused() else tell(state='saved',note='',pos=len(good)); time.sleep(6); return
     def prepare():
         """Background prefetch worker: caches the next two YouTube tracks only while actively playing (`pos >= 12 s`)
         so rapid `next` skips and cold starts are never starved by background downloads."""
@@ -371,6 +376,9 @@ def run(save=False):
                 if route: wake_proxy(180)
                 l=z.get('playlist') or []; pos=next((k for k,e in enumerate(l) if e.get('current')),None); at=z.get('time-pos') or 0
                 if pos is None or at<12: continue
+                if refused():      # only what is on the phone, and no work for the radio
+                    if pos==len(l)-1 and at>20: more(6,vid(l[pos]['filename']))
+                    continue
                 if pos==len(l)-1:
                     if at>20:
                         q=finder(40,op='radio',id=vid(l[pos]['filename']),n=12,way=route) if route is not None else None
@@ -516,6 +524,10 @@ def run(save=False):
                 ni=smeta['eidx']+1
                 if ni<len(smeta['eps']):
                     ep=smeta['eps'][ni]; ok=begin_pod(dict(feed=smeta.get('feed',''),show=smeta['show'],idx=ni,url=ep['url'],title=ep['title'],date=ep.get('date',''),eps=smeta['eps'])); moved=time.monotonic(); continue
+            if mode[0]=='yt' and refused():
+                print('YouTube refuses: a song from the phone',flush=True); ok=begin_local(None); miss=0; oops=(REFUSED,time.monotonic()+15); moved=time.monotonic()
+                if not ok: tell(state='error',note='YouTube refuses new songs now. Please try the radio.')
+                continue
             miss+=1; print('nothing plays, try',miss,flush=True); tell(state='starting',note='Trying again…')
             if miss>3: ok=False; miss=0; tell(state='error',note='Stream unavailable. Please try another.' if mode[0]!='yt' else 'YouTube does not answer. Please try again.')
             elif mode[0]=='radio': ok=begin_radio(smeta['ridx'])

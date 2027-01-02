@@ -47,8 +47,8 @@ def plain(t):
 def use_agy():
     if os.environ.get('FLIP5_HELPER_OFFLINE') or os.environ.get('FLIP5_PHONE_DRY'): return False
     if not os.path.exists(AGY_BIN): return False
-    try: return bool(json.load(open('/etc/flip5/voice.json')).get('answer_agy',True))
-    except Exception: return True
+    try: return bool(json.load(open('/etc/flip5/voice.json')).get('answer_agy',False))      # what a caller says stays on the phone unless he wants it otherwise
+    except Exception: return False
 def agy_model():
     try: return str(json.load(open('/etc/flip5/voice.json')).get('answer_model') or 'gemini-4-hydrogen-low')
     except Exception: return 'gemini-4-hydrogen-low'
@@ -117,6 +117,7 @@ class CallAgy:
                         s.log('call agy: primed in %.1fs'%(time.monotonic()-t0))
                     else: s.first=True
                     break
+            else: s.dead=True      # a late answer to the warming up must never be read to the caller
         except Exception: s.first=True
         finally: s.primed.set()
     def pump(s):
@@ -128,7 +129,7 @@ class CallAgy:
         s.q.put(None)
     def ask_stream(s,text,on_clause,timeout=18.):
         """streams clauses to on_clause(seg) as soon as each comma/sentence finishes; returns (full_reply, should_end)"""
-        s.primed.wait(timeout=10.)
+        s.primed.wait(timeout=13.)
         if s.dead or not s.p or s.p.poll() is not None:
             s.log('call agy: not alive (dead=%s rc=%s)'%(s.dead,s.p.poll() if s.p else None))
             return '',False
@@ -175,7 +176,7 @@ class CallAgy:
                     if full:
                         if t_first is None: t_first=time.monotonic()-t0
                         on_clause(full)
-                s.log('call agy first=%.2fs total=%.2fs (hang=%s): %s'%(t_first or 0.,time.monotonic()-t0,hang,full[:60]))
+                s.log('call agy first=%.2fs total=%.2fs (hang=%s)'%(t_first or 0.,time.monotonic()-t0,hang))
                 return full,hang
         s.log('call agy: timeout %.0fs'%timeout); s.close(); return '',False
     def ask(s,text,timeout=18.):
@@ -211,7 +212,7 @@ def ask(m,data=b''):
     """the speech program: (its answer, sound)"""
     with socket.socket(socket.AF_UNIX) as k:
         k.settimeout(25); k.connect(SPEAK); k.sendall(json.dumps(dict(m,n=len(data))).encode()+b'\n'+data); f=k.makefile('rb'); a=json.loads(f.readline()); return a,f.read(a.get('n',0))
-ZH=dict(hi='喂你好，机主现在不太方便接电话，我是他的 AI 助理，有什么事你可以直接跟我聊。',more='好的，我记下了。还有要补充的吗？没有的话，直接挂断就可以。',still='喂，你好？请在这时候说话，我会转告他。',bye='好的，我会转告他。再见。',ad='谢谢，他不需要。请不要再打来了，再见。')
+ZH=dict(hi='喂你好，机主现在不太方便接电话，我是他的自动助理。请说一下你是谁、有什么事，我会记下来转告他。',hig='喂你好，机主现在不太方便接电话，我是他的 AI 助理。你说的话会由谷歌的人工智能处理，有什么事可以直接跟我说。',more='好的，我记下了。还有要补充的吗？没有的话，直接挂断就可以。',still='喂，你好？请在这时候说话，我会转告他。',bye='好的，我会转告他。再见。',ad='谢谢，他不需要。请不要再打来了，再见。')
 EN=dict(more='Okay, I wrote that down. Is there anything else? If not, you can just hang up.',still='Hello? Please speak now, I will pass it on.',bye='Okay, I will tell him. Goodbye.',ad='Thank you, he is not interested. Goodbye.')
 # what kind of call is it? Points for words; it is decided here on the phone. In doubt it is a normal call: a lost real call is worse than one advertisement too many
 AD={2:'贷款 信用贷 低息 免息 放款 抵押 资金周转 额度 办卡 荐股 炒股 股票 理财 投资 收益 楼盘 开盘 商铺 房源 精装 装修 加盟 刷单 兼职 代开 发票 排名 引流 推广 试听 体验课 免费领 赠送 有没有兴趣 感兴趣 了解一下 要不要考虑 需要办理 loan mortgage investment marketing promotion telemarketing',
@@ -231,7 +232,7 @@ def say(t):
 def ready():
     """makes the greeting while it still rings and pre-boots CallAgy in the host netns; False = the speech program is not there"""
     if use_agy(): threading.Thread(target=_preboot,daemon=True).start()
-    try: return bool(say(ZH['hi']))
+    try: return bool(say(ZH['hig' if use_agy() else 'hi']))
     except (OSError,ValueError): return False
 class Helper:
     """takes the place of microphone and speaker"""
@@ -287,7 +288,7 @@ class Helper:
     def run(s):
         end=time.monotonic()+180; L=ZH; still=0; said_bye=False
         try:
-            time.sleep(.5); s.talk(ZH['hi'])
+            time.sleep(.5); s.talk(ZH['hig' if s.agy else 'hi'])
             while s.on and time.monotonic()<end and len(s.words)<10:
                 w=s.turn(s.wait)
                 if not s.on:
