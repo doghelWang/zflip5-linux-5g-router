@@ -75,7 +75,12 @@ impl Gfx {
         let mut b = PathBuilder::new(); let n = 48; for i in 0..=n { let a = (from + (to - from) * i as f32 / n as f32).to_radians(); let (x, y) = (cx + r * a.cos(), cy + r * a.sin()); if i == 0 { b.move_to(x, y) } else { b.line_to(x, y) } }
         self.line(&b.finish().unwrap(), w, c, Transform::identity())
     }
+    /// Single-line text with automatic CJK fallback and ellipsis truncation.
+    /// Collapses embedded `\r`/`\n` into single spaces because `cosmic_text` with `Wrap::None`
+    /// + `Lines(1)` otherwise renders hard line breaks vertically into adjacent list rows.
     pub fn text(&mut self, s: &str, x: f32, y: f32, z: f32, wt: u16, c: C, al: A, max: f32) -> f32 {
+        let clean: std::borrow::Cow<str> = if s.contains(['\n', '\r']) { std::borrow::Cow::Owned(s.split_whitespace().collect::<Vec<_>>().join(" ")) } else { std::borrow::Cow::Borrowed(s) };
+        let s = clean.as_ref();
         let (x, y, z, max) = (x * self.k + self.ox, y * self.k + self.oy, z * self.k, max * self.k);
         let mut b = Buffer::new(&mut self.fs, Metrics::new(z, z * 1.25)); b.set_wrap(Wrap::None); b.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))); b.set_size(Some(max), None);
         b.set_text(s, &Attrs::new().family(if s.chars().any(|q| q > '\u{2e7f}') { Family::Name("Noto Sans CJK SC") } else { Family::Name(self.ff) }).weight(Weight(if s.is_ascii() { wt } else if wt > 550 { 700 } else { 400 })), Shaping::Advanced, Some(Align::Left)); b.shape_until_scroll(&mut self.fs, false);
