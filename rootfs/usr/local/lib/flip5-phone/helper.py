@@ -107,7 +107,7 @@ class CallAgy:
             msg=CALL_PROMPT+'\n\n[系统预热：准备就绪后只回复一个字“好”]'
             s.p.stdin.write((json.dumps({'event':'user','message':{'content':msg}},ensure_ascii=False)+'\n').encode())
             s.p.stdin.flush()
-            end=t0+12.
+            end=t0+45.
             while time.monotonic()<end and not s.dead:
                 try: e=s.q.get(timeout=.2)
                 except queue.Empty: continue
@@ -129,7 +129,7 @@ class CallAgy:
         s.q.put(None)
     def ask_stream(s,text,on_clause,timeout=18.):
         """streams clauses to on_clause(seg) as soon as each comma/sentence finishes; returns (full_reply, should_end)"""
-        s.primed.wait(timeout=13.)
+        if not s.primed.wait(timeout=12.): s.log('call agy: not ready yet, the phone answers itself this time'); return '',False      # the warming up goes on; its late answer never reaches the caller
         if s.dead or not s.p or s.p.poll() is not None:
             s.log('call agy: not alive (dead=%s rc=%s)'%(s.dead,s.p.poll() if s.p else None))
             return '',False
