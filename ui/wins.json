@@ -205,6 +205,7 @@
  },
  {
   "n": "answer",
+  "ai": 1,
   "on": true,
   "after": 20,
   "line": "It asks who is calling and why. Ads are dropped, real calls go to SMS."

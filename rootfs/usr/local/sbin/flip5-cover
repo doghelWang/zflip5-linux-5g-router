@@ -1787,7 +1787,7 @@ def nu_win(s):
         else: to=WX.get('to'); u=WX.get('quote'); d.update(view='write',title='Comment' if to else 'Reply' if u else 'Write',to='Comment'+(' to '+to[2] if to[2] else '') if to else 'To '+((q.get('chat') or {}).get('name') or ''),quote='Reply to: '+u[1][:80] if u else '',text=WX['text'],q=NU.get('q',0),kbcn=MEM.get('kb','cn')=='cn',kb9=bool(MEM.get('kb9')),note=nt or '',vs=nu_vs())
     elif n=='sound': d.update(m=so_now())
     elif n=='ring': d.update(list=rings(),now=ring_now())
-    elif n=='answer': ex=', '.join(map(str,vj_('answer_except',[]))); d.update(on=answering(),after=vj_('answer_after',20),line='It asks who is calling and why. Ads are dropped, real calls go to SMS and Telegram.'+(' Never answers '+ex+'.' if ex else ''))
+    elif n=='answer': ex=', '.join(map(str,vj_('answer_except',[]))); d.update(on=answering(),ai=ai_now(),after=vj_('answer_after',20),line='Your phone only rings. Missed calls are shown in SMS.' if not ai_now() else "Google's AI talks with the caller. Ads are dropped, real calls go to SMS and Telegram."+(' Never answers '+ex+'.' if ex else ''))
     elif n=='guard':
         g=guard(); on=guard_on(); a=g.get('state')
         if on and a=='wait': t='It starts in %d seconds'%max(0,math.ceil(g.get('until',0)-time.time()))
@@ -1913,6 +1913,7 @@ def nu_do(m):
         if k=='kp' and v=='phone' and 0<=i<12: nu_tap(mid_(KP[i]))
         elif k=='snd' and v=='sound' and 0<=i<3: so_tap((mid_(SB(i)),)*2)
         elif k=='ring' and v=='ring' and 0<=i<len(rings()): nu_tap(mid_(RP(i)))
+        elif k=='ai' and v=='answer' and 0<=i<3: ai_set(i)
         elif k=='wait' and v=='answer' and 0<=i<3: nu_tap(mid_(AD[i]))
         elif k=='bt' and v=='music' and BW['view'] and i<len(bts().get('devs',[])): BW['p']=i//BR; nu_tap(mid_(bt_rows()[i%BR]))
         elif k=='mtab' and v=='music' and 0<=i<4: MW['tab']=('play','local','radio','pod')[i]
@@ -2234,6 +2235,13 @@ def vj_(k,d):
     try: return json.load(open(VJ)).get(k,d)
     except Exception: return d
 def answering(): return bool(vj_('answer',False))
+AIS=('','gemini-4-hydrogen-low','gemini-4-neon-low')      # who answers: nobody, or one of Google's two models
+def ai_now():
+    """0 no AI, 1 Hydrogen, 2 Neon"""
+    return 0 if not answering() else 2 if 'neon' in str(vj_('answer_model','')) else 1
+def ai_set(i):
+    if i: voice_set('answer_model',AIS[i]); voice_set('answer_agy',True)
+    voice_set('answer',bool(i))
 def awin(c,dx=0,dy=0):
     c.set_source_rgb(0,0,0); c.paint(); c.translate(dx,dy); small(c); on=answering(); star(c,60,114,26,(.62,.79,1)); text(c,'Answering',104,126,38,WHITE,True)
     x,y,w,h=AS; btn(c,x,y,w,h-6,34,*(GREENB if on else (TAP,EDGE))); text(c,'Assistant answers for me',x+28,y+68,36,WHITE,True); switch(c,x+w-124,y+26,100,58,on)
@@ -2874,7 +2882,7 @@ def run():
             if Q['view'] and Q['s'] in('start','saving','writing'):
                 act=now
                 if now-Q['t']>30: cam_fail('no answer for 30 seconds')
-            k=int(time.time()//60)%8; dx,dy=[(0,0),(4,0),(8,0),(8,4),(8,8),(4,8),(0,8),(0,4)][k]; v=('cam',Q['s'],Q['file']) if Q['view'] else ('power',PW['ask'],PW['go'],k) if PW['view'] else ('tv',k) if TVW['view'] else ('ag',len(UX['bad']),k) if AG['view'] else (*wx_key(),k) if WX['view'] else ('guard',repr(guard()),guard_on(),wj('people_only',False),int(time.time()) if guard().get('state')=='wait' else 0,k) if HG['view'] else ('answer',answering(),vj_('answer_after',20),k) if AW['view'] else ('ring',ring_now(),mus(),so_now(),k) if RG['view'] else (*bakey(),k) if BA['view'] else ('sound',so_now(),k) if SO['view'] else ('music',*mus_key(),k) if MW['view'] else (*ph_key(),k) if PH['view'] else ('qr',s['proxy'],len(QR['m']),k) if QR['view'] else ('wifi',wifi_key(),k) if WF['view'] else ('details',repr(rows(s)),DW['p'],k) if DW['view'] else (repr(s),busy,k,AP['p'],guard_on(),waking(),answering(),vj_('answer_after',20),wx().get('unread'),time.strftime('%H:%M'),mb_key(),so_now(),os.path.exists('/run/flip5-wake'),phone().get('unread'),bool((phone().get('call') or {}).get('state'))) if not V['view'] else (V['s'],V['text'],V['level'],V['ask'],V['note'],V['pos'],newable(V),waking(),k)
+            k=int(time.time()//60)%8; dx,dy=[(0,0),(4,0),(8,0),(8,4),(8,8),(4,8),(0,8),(0,4)][k]; v=('cam',Q['s'],Q['file']) if Q['view'] else ('power',PW['ask'],PW['go'],k) if PW['view'] else ('tv',k) if TVW['view'] else ('ag',len(UX['bad']),k) if AG['view'] else (*wx_key(),k) if WX['view'] else ('guard',repr(guard()),guard_on(),wj('people_only',False),int(time.time()) if guard().get('state')=='wait' else 0,k) if HG['view'] else ('answer',ai_now(),vj_('answer_after',20),k) if AW['view'] else ('ring',ring_now(),mus(),so_now(),k) if RG['view'] else (*bakey(),k) if BA['view'] else ('sound',so_now(),k) if SO['view'] else ('music',*mus_key(),k) if MW['view'] else (*ph_key(),k) if PH['view'] else ('qr',s['proxy'],len(QR['m']),k) if QR['view'] else ('wifi',wifi_key(),k) if WF['view'] else ('details',repr(rows(s)),DW['p'],k) if DW['view'] else (repr(s),busy,k,AP['p'],guard_on(),waking(),answering(),vj_('answer_after',20),wx().get('unread'),time.strftime('%H:%M'),mb_key(),so_now(),os.path.exists('/run/flip5-wake'),phone().get('unread'),bool((phone().get('call') or {}).get('state'))) if not V['view'] else (V['s'],V['text'],V['level'],V['ask'],V['note'],V['pos'],newable(V),waking(),k)
             v=(*v,VO['l'] if now<VO['until'] else '')
             NU.update(s=s,busy=busy,bri=bri_hi)
             if ux_step(now,fd): shown=None
