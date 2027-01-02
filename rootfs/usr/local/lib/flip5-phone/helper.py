@@ -11,7 +11,7 @@ CALL_PROMPT=(
     '你是机主的私人AI语音助理，正在替不方便接听的机主实时接电话。'
     '说话风格要求：'
     '1. 像真人打电话一样自然、随和、机灵、接得住任何话题——对方闲聊、提问、开玩笑、交代事情，你都要顺着对方的具体内容真诚接话，绝对不要像语音信箱那样机械重复“还有其他事吗”。'
-    '2. 每次只回复 1 到 2 句简短口语（尽量 45 字以内，先给简短回应再展开，方便极速语音播报），纯文本，绝不用 markdown、列表、表情或链接；对方说中文回中文，说英文回英文。'
+    '2. 像朋友聊天那样说完整的话：小事一两句就够；对方提问、聊天或要你讲讲时，可以说三到六句，把话说清楚、说完整，也可以自然地反问，让聊天继续下去。记住前面聊过的内容。用口语和语气词（嗯、哦、好嘞、这样啊），不要书面语，不要每次都用同样的开头或结尾。纯文本，绝不用 markdown、列表、表情或链接；对方说中文回中文，说英文回英文。'
     '3. 对方语音经识别可能有少量同音错别字，请结合上下文自然理解。'
     '4. 如果对方要转达事情，自然确认关键细节并表示会转告机主；但不要替机主做转账、财务或隐私承诺。'
     '5. 只有当对方明确告别、说再见或表示聊完了要挂电话时，才在回复末尾加上 [END]（系统会在说完后自动挂断）。'
@@ -52,7 +52,7 @@ def use_agy():
 def agy_model():
     try: return str(json.load(open('/etc/flip5/voice.json')).get('answer_model') or 'gemini-4-hydrogen-low')
     except Exception: return 'gemini-4-hydrogen-low'
-def _cut_clauses(buf, final=False):
+def _cut_clauses(buf, final=False, first=True):
     """split streaming text into speakable clauses; holds back trailing partial '[END]' markers"""
     if not final:
         i = buf.rfind('[')
@@ -64,7 +64,7 @@ def _cut_clauses(buf, final=False):
         safe, tail = buf.replace('[END]', ''), ''
     out = []; last = 0
     for m in re.finditer(r'[。！？!?；;\n]+["”」]?|[，,](?=\S|\s)', safe):
-        if m.group(0)[0] in ',，' and m.end() - last < 5: continue
+        if m.group(0)[0] in ',，' and m.end() - last < (5 if first and not out else 40): continue      # only the very first piece is cut at a comma (a quick start); whole sentences sound more natural
         seg = plain(safe[last:m.end()])
         if re.search(r'\w', seg): out.append(seg)
         last = m.end()
@@ -158,7 +158,7 @@ class CallAgy:
                 delta=su.get('text_delta') or ''
                 if delta:
                     buf+=delta
-                    segs,buf=_cut_clauses(buf,final=False)
+                    segs,buf=_cut_clauses(buf,final=False,first=not emitted)
                     for seg in segs:
                         if t_first is None: t_first=time.monotonic()-t0
                         emitted.append(seg); sent_any=True; on_clause(seg)
@@ -212,8 +212,8 @@ def ask(m,data=b''):
     """the speech program: (its answer, sound)"""
     with socket.socket(socket.AF_UNIX) as k:
         k.settimeout(25); k.connect(SPEAK); k.sendall(json.dumps(dict(m,n=len(data))).encode()+b'\n'+data); f=k.makefile('rb'); a=json.loads(f.readline()); return a,f.read(a.get('n',0))
-ZH=dict(hi='喂你好，机主现在不太方便接电话，我是他的自动助理。请说一下你是谁、有什么事，我会记下来转告他。',hig='喂你好，机主现在不太方便接电话，我是他的 AI 助理。你说的话会由谷歌的人工智能处理，有什么事可以直接跟我说。',more='好的，我记下了。还有要补充的吗？没有的话，直接挂断就可以。',still='喂，你好？请在这时候说话，我会转告他。',bye='好的，我会转告他。再见。',ad='谢谢，他不需要。请不要再打来了，再见。')
-EN=dict(more='Okay, I wrote that down. Is there anything else? If not, you can just hang up.',still='Hello? Please speak now, I will pass it on.',bye='Okay, I will tell him. Goodbye.',ad='Thank you, he is not interested. Goodbye.')
+ZH=dict(hi='喂你好，机主现在不太方便接电话，我是他的自动助理。请说一下你是谁、有什么事，我会记下来转告他。',hig='喂，你好！他现在不方便接电话，我是他的 AI 助理，用的是谷歌的人工智能。你有什么事，跟我说就行。',here='喂，你还在吗？',more='好的，我记下了。还有要补充的吗？没有的话，直接挂断就可以。',still='喂，你好？请在这时候说话，我会转告他。',bye='好的，我会转告他。再见。',ad='谢谢，他不需要。请不要再打来了，再见。')
+EN=dict(here='Hello, are you still there?',more='Okay, I wrote that down. Is there anything else? If not, you can just hang up.',still='Hello? Please speak now, I will pass it on.',bye='Okay, I will tell him. Goodbye.',ad='Thank you, he is not interested. Goodbye.')
 # what kind of call is it? Points for words; it is decided here on the phone. In doubt it is a normal call: a lost real call is worse than one advertisement too many
 AD={2:'贷款 信用贷 低息 免息 放款 抵押 资金周转 额度 办卡 荐股 炒股 股票 理财 投资 收益 楼盘 开盘 商铺 房源 精装 装修 加盟 刷单 兼职 代开 发票 排名 引流 推广 试听 体验课 免费领 赠送 有没有兴趣 感兴趣 了解一下 要不要考虑 需要办理 loan mortgage investment marketing promotion telemarketing',
     1:'保险 培训 课程 会员 优惠 活动 免费 领取 套餐 宽带 升级 礼品 名额 专享 限时 您好我们是 我们公司 我们这边 微信 insurance offer discount free'}
@@ -268,8 +268,8 @@ class Helper:
                         with s.lock: s.b+=pcm
             finally: done_ev.set()
         threading.Thread(target=synth,daemon=True).start()
-        rep,hang=s.agy.ask_stream(w,lambda seg:tq.put(seg),timeout=18.)
-        tq.put(None); done_ev.wait(timeout=20.)
+        rep,hang=s.agy.ask_stream(w,lambda seg:tq.put(seg),timeout=40.)
+        tq.put(None); done_ev.wait(timeout=40.)
         while s.on and s.b: time.sleep(.04)
         return rep,hang
     def turn(s,first):
@@ -286,17 +286,17 @@ class Helper:
         try: return ask(dict(op='hear'),d)[0].get('text','')
         except (OSError,ValueError) as e: s.log('assistant: hearing:',str(e)[:80]); return ''
     def run(s):
-        end=time.monotonic()+180; L=ZH; still=0; said_bye=False
+        end=time.monotonic()+(900 if s.agy else 180); L=ZH; still=0; said_bye=False
         try:
             time.sleep(.5); s.talk(ZH['hig' if s.agy else 'hi'])
-            while s.on and time.monotonic()<end and len(s.words)<10:
+            while s.on and time.monotonic()<end and len(s.words)<(200 if s.agy else 10):
                 w=s.turn(s.wait)
                 if not s.on:
                     if w: s.words.append(w); s.chat.append('对方：'+w)
                     break
                 if w:
-                    s.words.append(w); s.chat.append('对方：'+w); s.show(list(s.chat)); L=ZH if re.search('[\\u4e00-\\u9fff]',w) else EN
-                    if kind(s.words)=='ad': s.talk(L['ad']); time.sleep(.3); s.on and s.done(); return
+                    still=0; s.words.append(w); s.chat.append('对方：'+w); s.show(list(s.chat)); L=ZH if re.search('[\\u4e00-\\u9fff]',w) else EN
+                    if len(s.words)<=3 and kind(s.words)=='ad': s.talk(L['ad']); time.sleep(.3); s.on and s.done(); return
                     if s.agy and not s.agy.dead:
                         rep,hang=s.talk_agy(w)
                         if rep and s.on:
@@ -305,8 +305,8 @@ class Helper:
                             continue
                     if len(s.words)>1 and re.search(r'(没有?了|没事了|就这样|再见|拜拜|不用了|\b(no|nope|bye|goodbye|that.s (all|it))\b)',w,re.I) and len(w)<24: break
                     s.talk(L['more'])
-                elif s.words or still: break
-                else: still=1; s.talk(L['still'])
+                elif still>=(2 if s.agy else 1) or s.words and not s.agy: break
+                else: still+=1; s.talk(L['here' if s.words else 'still'])
             if s.on and not said_bye: s.talk(L['bye']); time.sleep(.25)
         except Exception as e: s.log('assistant:',repr(e)[:120])
         if s.on: s.done()
